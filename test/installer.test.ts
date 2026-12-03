@@ -633,13 +633,17 @@ describe("guided GitHub Action workflow", () => {
       `git diff --no-ext-diff --no-textconv "$CODEX_PR_BASE_SHA...$CODEX_PR_HEAD_SHA" -- > ${REVIEW_DIFF_PATH}`,
     );
     expect(actionStep(review).with.codex_sandbox).toBe("read-only");
-    expect(actionStep(review).with.prompt).toContain("native review schema");
-    expect(actionStep(review).with.prompt).toContain(
-      "concrete counterexamples",
+    const reviewPrompt = actionStep(review).with.prompt;
+    expect(reviewPrompt).toContain("native review schema");
+    expect(reviewPrompt).toContain("Trust nothing by default");
+    expect(reviewPrompt).toContain(
+      "Independently trace normal production entry points, callers, data, and trust boundaries.",
     );
-    expect(actionStep(review).with.prompt).toContain(
-      "material scope you could not verify",
+    expect(reviewPrompt).toContain(
+      "quoting green checks does not count as a code review",
     );
+    expect(reviewPrompt).toContain("concrete counterexamples");
+    expect(reviewPrompt).toContain("material scope you could not verify");
     expect(actionStep(review).with.review_mode).toBe("true");
     expect(actionStep(review).with.track_progress).toBeUndefined();
     expect(actionStep(review).with.codex_args).toBeUndefined();
