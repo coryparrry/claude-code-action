@@ -637,7 +637,7 @@ describe("guided GitHub Action workflow", () => {
     expect(reviewPrompt).toContain("native review schema");
     expect(reviewPrompt).toContain("Trust nothing by default");
     expect(reviewPrompt).toContain(
-      "Independently trace normal production entry points",
+      "Independently trace normal production entry points, callers, data, and trust boundaries.",
     );
     expect(reviewPrompt).toContain(
       "quoting green checks does not count as a code review",
