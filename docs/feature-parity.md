@@ -30,8 +30,8 @@ GitHub-hosted fixtures from live OpenAI review, delivery and runtime results.
 | Fix links                            | `include_fix_links` links to the PR's changes; default is `false`. It does not launch the upstream hosted Claude coding UI.          | Adapted; hosted vendor service unavailable |
 
 The [README workflow](../README.md#quickstart) limits triggers to a trusted
-actor, skips drafts and fork PRs, and cancels an older automatic review when a
-new run starts for the same PR. It grants read-only repository access for
+actor, requires an explicit `adversarial-review` label on an open non-draft
+same-repository PR, and cancels an older review when a new one is requested. It grants read-only repository access for
 reviews and write access for requested implementations. These are workflow
 choices; other events and trusted actors must be configured in the calling
 workflow.

@@ -17,6 +17,7 @@ import {
   COMMAND_DELIVERY_POLICY,
   DEFAULT_ACTION_REF,
   DEFAULT_MODEL,
+  REVIEW_TRIGGER_LABEL,
   REVIEW_DIFF_PATH,
   MANAGED_MARKER,
   SETUP_TITLE,
@@ -175,7 +176,7 @@ function fakeClient(overrides: Record<string, any> = {}): {
 
 describe("guided GitHub Action workflow", () => {
   test.each(["generated", "installed"])(
-    "%s workflow skips copied repositories and external review heads",
+    "%s workflow restricts review to an explicit trusted label on an open PR",
     async (source) => {
       const target =
         source === "generated" ? "octo/demo" : "coryparrry/claude-code-action";
@@ -198,11 +199,17 @@ describe("guided GitHub Action workflow", () => {
         event_name,
         repository,
         event: {
+          action: "labeled",
+          label: { name: REVIEW_TRIGGER_LABEL },
           comment: { body: "/codex inspect" },
           review: { body: "/codex inspect" },
           issue: { title: "/codex inspect", body: "" },
           pull_request: event_name.startsWith("pull_request")
-            ? { draft: false, head: { repo: { full_name: head } } }
+            ? {
+                state: "open",
+                draft: false,
+                head: { repo: { full_name: head } },
+              }
             : undefined,
         },
       });
@@ -237,12 +244,52 @@ describe("guided GitHub Action workflow", () => {
           ).toBe(false);
         }
       }
+      expect(workflow.on.pull_request.types).toEqual(["labeled"]);
+      const approved = event("pull_request");
+      const review = workflow.jobs.codex_review.if;
+      expect(evaluateWorkflowCondition(review, approved)).toBe(true);
+      expect(evaluateWorkflowCondition(workflow.jobs.codex.if, approved)).toBe(
+        false,
+      );
+      for (const action of [
+        "opened",
+        "synchronize",
+        "reopened",
+        "ready_for_review",
+        "unlabeled",
+      ]) {
+        expect(
+          evaluateWorkflowCondition(review, {
+            ...approved,
+            event: { ...approved.event, action },
+          }),
+        ).toBe(false);
+      }
+      for (const label of [{ name: "other-label" }, {}]) {
+        expect(
+          evaluateWorkflowCondition(review, {
+            ...approved,
+            event: { ...approved.event, label },
+          }),
+        ).toBe(false);
+      }
+      for (const patch of [{ draft: true }, { state: "closed" }]) {
+        expect(
+          evaluateWorkflowCondition(review, {
+            ...approved,
+            event: {
+              ...approved.event,
+              pull_request: { ...approved.event.pull_request, ...patch },
+            },
+          }),
+        ).toBe(false);
+      }
       expect(
-        evaluateWorkflowCondition(
-          workflow.jobs.codex_review.if,
-          event("pull_request"),
-        ),
-      ).toBe(true);
+        evaluateWorkflowCondition(review, {
+          ...approved,
+          actor: "outsider",
+        }),
+      ).toBe(false);
       expect(
         evaluateWorkflowCondition(
           workflow.jobs.codex_review.if,
@@ -348,7 +395,7 @@ describe("guided GitHub Action workflow", () => {
       issue_comment: { types: ["created"] },
       issues: { types: ["opened"] },
       pull_request: {
-        types: ["opened", "synchronize", "reopened", "ready_for_review"],
+        types: ["labeled"],
       },
       pull_request_review_comment: { types: ["created"] },
       pull_request_review: { types: ["submitted"] },
@@ -428,7 +475,7 @@ describe("guided GitHub Action workflow", () => {
     expect(DEFAULT_ACTION_REF).toMatch(/@(?:[a-f0-9]{40})$/i);
   });
 
-  test("routes command and automatic review triggers into separate safe jobs", () => {
+  test("routes command and explicit review triggers into separate safe jobs", () => {
     const workflow = parse(renderWorkflow(defaultOptions));
     const command = workflow.jobs.codex;
     const review = workflow.jobs.codex_review;
@@ -440,7 +487,7 @@ describe("guided GitHub Action workflow", () => {
       issue_comment: { types: ["created"] },
       issues: { types: ["opened"] },
       pull_request: {
-        types: ["opened", "synchronize", "reopened", "ready_for_review"],
+        types: ["labeled"],
       },
       pull_request_review_comment: { types: ["created"] },
       pull_request_review: { types: ["submitted"] },
@@ -534,7 +581,10 @@ describe("guided GitHub Action workflow", () => {
       event_name: "pull_request",
       repository: "octo/demo",
       event: {
+        action: "labeled",
+        label: { name: REVIEW_TRIGGER_LABEL },
         pull_request: {
+          state: "open",
           draft: false,
           head: { repo: { full_name: "octo/demo" } },
         },
@@ -545,6 +595,7 @@ describe("guided GitHub Action workflow", () => {
       evaluateWorkflowCondition(reviewCondition, {
         ...reviewEvent,
         event: {
+          ...reviewEvent.event,
           pull_request: {
             ...reviewEvent.event.pull_request,
             draft: true,
@@ -556,6 +607,7 @@ describe("guided GitHub Action workflow", () => {
       evaluateWorkflowCondition(reviewCondition, {
         ...reviewEvent,
         event: {
+          ...reviewEvent.event,
           pull_request: {
             ...reviewEvent.event.pull_request,
             head: { repo: { full_name: "fork/demo" } },
@@ -582,6 +634,12 @@ describe("guided GitHub Action workflow", () => {
     );
     expect(actionStep(review).with.codex_sandbox).toBe("read-only");
     expect(actionStep(review).with.prompt).toContain("native review schema");
+    expect(actionStep(review).with.prompt).toContain(
+      "concrete counterexamples",
+    );
+    expect(actionStep(review).with.prompt).toContain(
+      "material scope you could not verify",
+    );
     expect(actionStep(review).with.review_mode).toBe("true");
     expect(actionStep(review).with.track_progress).toBeUndefined();
     expect(actionStep(review).with.codex_args).toBeUndefined();
@@ -755,6 +813,40 @@ describe("installation planning and application", () => {
       undefined,
       WORKFLOW_PATH,
     ]);
+  });
+
+  test("upgrades an old push-triggered install without replacing the other jobs", async () => {
+    const previous = renderWorkflow(defaultOptions)
+      .replace(
+        "types: [labeled]",
+        "types: [opened, synchronize, reopened, ready_for_review]",
+      )
+      .replace("      github.event.action == 'labeled' &&\n", "")
+      .replace(
+        `      github.event.label.name == '${REVIEW_TRIGGER_LABEL}' &&\n`,
+        "",
+      )
+      .replace("      github.event.pull_request.state == 'open' &&\n", "");
+    const memory = renderMemoryWorkflow(defaultOptions);
+    const { client } = fakeClient({
+      workflow: { sha: "old-command", content: previous },
+      memoryWorkflow: { sha: "old-memory", content: memory },
+      secrets: [{ name: "OPENAI_API_KEY" }],
+    });
+    const plan = await planInstallation(client, defaultOptions);
+    expect(plan).toMatchObject({
+      status: "update",
+      workflowSha: "old-command",
+      memoryWorkflow: memory,
+      needsSecret: false,
+      validationMigration: false,
+    });
+    const oldYAML = parse(previous);
+    const nextYAML = parse(plan.workflow);
+    expect(nextYAML.on.pull_request.types).toEqual(["labeled"]);
+    for (const name of ["codex", "validate_change", "report_validation"]) {
+      expect(nextYAML.jobs[name]).toEqual(oldYAML.jobs[name]);
+    }
   });
 
   test("upgrades a managed two-job workflow to include validation and reporting", async () => {

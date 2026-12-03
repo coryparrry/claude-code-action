@@ -2,11 +2,11 @@
 
 > This fork runs OpenAI models through the OpenAI Agents SDK. Use `codex_args` for supported action controls; `claude_args` is a compatibility alias. Fork PRs are rejected before execution. Start with the [current workflow](../README.md#quickstart), [provider setup](./cloud-providers.md), and [feature comparison](./feature-parity.md). Historical Claude-specific examples do not establish support in this runtime.
 
-This guide provides complete, ready-to-use solutions for common automation scenarios with Codex Action. Each solution includes working examples, configuration details, and expected outcomes.
+This guide includes historical workflow examples pinned to older action versions. Some run reviews on every PR push. Do not use those automatic examples with the two-gate review policy. Use the [current opt-in workflow](../README.md#manual-workflow-setup) and apply `adversarial-review` only after the implementation and its checks are complete. Plan review happens separately before implementation.
 
 ## 📋 Table of Contents
 
-- [Automatic PR Code Review](#automatic-pr-code-review)
+- [Legacy Automatic PR Code Review](#legacy-automatic-pr-code-review)
 - [Review Only Specific File Paths](#review-only-specific-file-paths)
 - [Review PRs from External Contributors](#review-prs-from-external-contributors)
 - [Custom PR Review Checklist](#custom-pr-review-checklist)
@@ -17,9 +17,9 @@ This guide provides complete, ready-to-use solutions for common automation scena
 
 ---
 
-## Automatic PR Code Review
+## Legacy Automatic PR Code Review
 
-**When to use:** Automatically review every PR opened or updated in your repository.
+**Historical examples only.** These workflows review every open or update, not just a finished implementation. For new installations or workflow updates, use the [explicit review label](./installer.md) instead.
 
 ### Basic Example (No Tracking)
 

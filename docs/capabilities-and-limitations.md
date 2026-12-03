@@ -30,9 +30,9 @@ GitHub URLs. See the [issue creation guide](./issue-creation.md).
 
 ## How It Works
 
-1. **Trigger Detection**: The installer enables automatic reviews for trusted users' same-repository, non-draft PRs when opened, updated, reopened or marked ready. It also listens for `/codex` in issue titles/bodies, comments and reviews. Other workflows can configure labels, assignments and custom event prompts.
+1. **Trigger Detection**: A trusted user can request adversarial review after implementation and checks by applying the `adversarial-review` label to an open, non-draft PR in the same repository. It also listens for `/codex` in issue titles/bodies, comments and reviews. Other workflows can configure labels, assignments and custom event prompts.
 2. **Context Gathering**: Analyzes the PR/issue, comments, code changes
-3. **Smart Responses**: Automatic reviews post feedback with read-only code access. Requested tasks answer questions or implement changes.
+3. **Smart Responses**: Explicit review requests post feedback with read-only code access. Requested tasks answer questions or implement changes.
 4. **Branch Management**: Creates a branch for issue requests and closed PRs; open PR requests use the existing branch
 5. **Communication**: Posts updates at every step to keep you informed
 

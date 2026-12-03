@@ -39,8 +39,14 @@ make paid model requests. Secrets go to GitHub through stdin and never appear in
 command arguments, workflow files or installer output.
 
 The installer verifies its pinned publisher action, then opens draft setup PRs containing both the review and memory-maintenance workflows. Review and merge them onto each repository's
-default branch. The generated workflow then automatically reviews same-repository,
-non-draft PRs opened, updated, reopened or marked ready by a selected trusted user.
+default branch. After implementation and relevant checks are complete, a selected
+trusted user can request adversarial review on an open, non-draft, same-repository
+PR by applying the `adversarial-review` label. Create that repository label
+once in GitHub if it does not exist. Opening a PR, pushing commits, reopening it,
+or marking it ready does not request a review. The job checks out the exact head
+from the label event. For a material new head that needs another review after
+checks, remove and deliberately reapply the label; leaving the label in place
+does not review later pushes.
 A reviewed head gets a native GitHub review only when it has a new verified finding. That review includes a summary and a separate coloured inline comment for each finding at its actual diff location. Each issue has its own discussion and expandable evidence; there is no combined findings comment. Same-head reruns reuse the submitted review. They run with read/search tools and do not produce a task-completion tracking comment. The action publishes only validated output against the reviewed head; invalid output, a changed PR or rejected delivery fails the action. See [review presentation](./review-presentation.md) for details and named-bot authentication.
 A preparation step saves the PR's base-to-head patch inside `.git/` so reviews
 can inspect additions and deleted lines without granting the agent shell access.
@@ -62,9 +68,9 @@ with an issue or PR comment:
 ```
 
 Check the Actions tab for the run. The workflow allows only the selected trusted
-users to trigger either job. Fork PRs remain disabled by the action. Automatic
-reviews call the selected model on each qualifying PR event; `/codex` requests
-call it when explicitly requested.
+users to trigger either job. Fork PRs remain disabled by the action. The
+review label and `/codex` requests call the selected model only on their
+respective explicit triggers.
 
 Command and review jobs save execution reports in the run's Actions artifacts
 for seven days, including failed runs that produced a report. Reports can contain
@@ -206,7 +212,7 @@ GitHub App identity remains an advanced setup described in the setup guide.
 ## Fork protection
 
 Generated AI jobs are bound to the selected repository name. A copied workflow
-in a fork skips both commands and automatic reviews, even for a trusted actor.
+in a fork skips both commands and labeled review requests, even for a trusted actor.
 An intentionally selected fork can still be installed as its own repository.
 
 Reviews and review comments from external PR heads are skipped before checkout.

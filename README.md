@@ -4,7 +4,7 @@ A fork of [Anthropic's Claude Code Action](https://github.com/anthropics/claude-
 
 This is an independent adaptation, not an official OpenAI or Anthropic release. The upstream MIT copyright and license notices are retained in [LICENSE](LICENSE).
 
-Automatic reviews post only when a separate verifier confirms a new finding. Published reviews use GitHub’s native layout: a walkthrough-led summary with grouped changes, an optional flow diagram and expandable review details, plus inline comments only for new defects confirmed with high confidence by a separate verification pass. PR history provides durable memory so open and resolved findings are not posted again. See [verification and memory](docs/review-verification.md). See [review presentation](docs/review-presentation.md) for the format and named-bot setup.
+Explicit adversarial reviews post only when a separate verifier confirms a new finding. Published reviews use GitHub’s native layout: a walkthrough-led summary with grouped changes, an optional flow diagram and expandable review details, plus inline comments only for new defects confirmed with high confidence by a separate verification pass. PR history provides durable memory so open and resolved findings are not posted again. See [verification and memory](docs/review-verification.md). See [review presentation](docs/review-presentation.md) for the format and named-bot setup.
 
 Cross-PR repository learning is available through the [guided installer](docs/installer.md).
 It installs both workflows and automatically provisions an isolated memory branch
@@ -21,11 +21,15 @@ npx --yes --allow-remote=all https://github.com/coryparrry/claude-code-action/re
 
 The installer uses Node.js 20 or later and GitHub CLI. It detects the repository,
 sets up the OpenAI key, and opens a draft setup PR. Merge the PR to enable
-`/codex` and automatic reviews. [Installer guide](docs/installer.md)
+`/codex` and opt-in adversarial reviews. [Installer guide](docs/installer.md)
 
 ### Manual workflow setup
 
 The examples pin source commit `3cbc03cf0a89a55b2cc898da99b0dcfb95855ea0`, which includes verified native reviews, requested-change delivery and bounded repository learning. Existing installations can run the guided installer to update both workflows and enable automatic cross-PR memory. The manual examples below run reviews without the separate memory publisher.
+Create the `adversarial-review` label once if needed. A trusted user applies it
+to an open, non-draft, same-repository PR after implementation and checks.
+Ordinary PR events do not run review; remove and deliberately reapply the label
+only when a material new head needs review.
 
 Add your existing OpenAI key as the repository Actions secret `OPENAI_API_KEY`. Save this workflow as `.github/workflows/codex.yml` in the repository where you want the action to operate. Replace `your-github-username` with the trusted user's login. The workflow must be on the default branch for `issue_comment` events.
 
@@ -39,7 +43,7 @@ on:
   issues:
     types: [opened]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [labeled]
   pull_request_review_comment:
     types: [created]
   pull_request_review:
@@ -93,7 +97,10 @@ jobs:
   codex_review:
     if: >-
       github.event_name == 'pull_request' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'adversarial-review' &&
       (github.actor == 'your-github-username') &&
+      github.event.pull_request.state == 'open' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -127,9 +134,10 @@ jobs:
           review_mode: "true"
           codex_sandbox: read-only
           prompt: |
-            Review this pull request for code quality, bugs, security and performance issues.
+            Independently challenge the finished implementation in this pull request for bugs, regressions, security or privacy issues, and scope drift.
             Read the prepared patch in .git/codex-review.diff first; it includes removed lines as well as additions.
-            Use the repository and PR context. Return actionable findings and a concise summary together.
+            Trace affected callers and inspect relevant tests. Try concrete counterexamples and failure cases, and cite the code and verification evidence for each material finding. Distinguish observed results from reasoning; explicitly mark any material scope you could not verify. A quick approval or unrelated green check is not review evidence.
+            Return actionable findings and a concise summary together.
             Propose candidate findings using the native review schema. A separate verifier checks them before publication. Only new, high-confidence patch defects receive inline comments; remembered findings stay in their existing threads. Do not create severity-specific reviews or a combined findings comment.
             Do not edit files, commit changes or implement fixes during this review.
             The author can request an implementation in a comment with /codex.
