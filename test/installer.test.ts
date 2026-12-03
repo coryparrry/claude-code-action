@@ -634,6 +634,13 @@ describe("guided GitHub Action workflow", () => {
     );
     expect(actionStep(review).with.codex_sandbox).toBe("read-only");
     expect(actionStep(review).with.prompt).toContain("native review schema");
+    expect(actionStep(review).with.prompt).toContain("Trust nothing by default");
+    expect(actionStep(review).with.prompt).toContain(
+      "Independently trace normal production entry points",
+    );
+    expect(actionStep(review).with.prompt).toContain(
+      "quoting green checks does not count as a code review",
+    );
     expect(actionStep(review).with.prompt).toContain(
       "concrete counterexamples",
     );
