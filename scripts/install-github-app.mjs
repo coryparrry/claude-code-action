@@ -16,6 +16,7 @@ import { Terminal } from "./github-action-installer/terminal.mjs";
 import {
   DEFAULT_MODEL,
   DEFAULT_TRIGGER_PHRASE,
+  REVIEW_TRIGGER_LABEL,
   validateActor,
   validateRepository,
 } from "./github-action-installer/workflow.mjs";
@@ -272,7 +273,7 @@ export async function runCli(
     );
   if (!options.json) {
     terminal.write(
-      `Automatic reviews: trusted users' same-repository, non-draft PRs when opened or updated. Reviews use read-only code access; ${DEFAULT_TRIGGER_PHRASE} requests can implement changes. Both show progress.`,
+      `Adversarial reviews: apply '${REVIEW_TRIGGER_LABEL}' to an open, non-draft PR in the same repository after implementation and checks. Reviews use read-only code access; ${DEFAULT_TRIGGER_PHRASE} requests can implement changes. Both show progress.`,
     );
     for (const plan of plans) {
       terminal.write(

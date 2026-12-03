@@ -13,14 +13,16 @@ export const DEFAULT_ACTION_REF =
   "coryparrry/claude-code-action@3cbc03cf0a89a55b2cc898da99b0dcfb95855ea0";
 export const DEFAULT_MODEL = "gpt-6.1-terra";
 export const DEFAULT_TRIGGER_PHRASE = "/codex";
+export const REVIEW_TRIGGER_LABEL = "adversarial-review";
 export const REVIEW_DIFF_PATH = ".git/codex-review.diff";
 export const COMMAND_DELIVERY_POLICY = `          disallowed_tools: Bash,PowerShell
           append_system_prompt: |
             For requested changes, inspect the diff, commit and push using the scoped Git tools.
             Leave test execution to the separate read-only validation job and report validation as pending after delivery.`;
-export const AUTOMATIC_REVIEW_PROMPT = `Review this pull request for code quality, bugs, security and performance issues.
+export const ADVERSARIAL_REVIEW_PROMPT = `Independently challenge the finished implementation in this pull request for bugs, regressions, security or privacy issues, and scope drift.
 Read the prepared patch in ${REVIEW_DIFF_PATH} first; it includes removed lines as well as additions.
-Use the repository and PR context. Return actionable findings and a concise summary together.
+Trace affected callers and inspect relevant tests. Try concrete counterexamples and failure cases, and cite the code and verification evidence for each material finding. Distinguish observed results from reasoning; explicitly mark any material scope you could not verify. A quick approval or unrelated green check is not review evidence.
+Return actionable findings and a concise summary together.
 Propose candidate findings using the native review schema. A separate verifier checks them before publication. Only new, high-confidence patch defects receive inline comments; remembered findings stay in their existing threads. Do not create severity-specific reviews or a combined findings comment.
 Do not edit files, commit changes or implement fixes during this review.
 The author can request an implementation in a comment with ${DEFAULT_TRIGGER_PHRASE}.`;
@@ -69,7 +71,7 @@ on:
   issues:
     types: [opened]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [labeled]
   pull_request_review_comment:
     types: [created]
   pull_request_review:
@@ -228,7 +230,10 @@ ${COMMAND_DELIVERY_POLICY}
     if: >-
       github.repository == '${repository}' &&
       github.event_name == 'pull_request' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name == '${REVIEW_TRIGGER_LABEL}' &&
       (${actorCheck}) &&
+      github.event.pull_request.state == 'open' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -264,7 +269,7 @@ ${model === DEFAULT_MODEL ? "          codex_effort: high\n" : ""}          max_
           review_mode: "true"
           codex_sandbox: read-only
           prompt: |
-            ${AUTOMATIC_REVIEW_PROMPT.replaceAll("\n", "\n            ")}
+            ${ADVERSARIAL_REVIEW_PROMPT.replaceAll("\n", "\n            ")}
       - name: Save execution report
         if: \${{ always() && steps.agent.outputs.execution_file != '' }}
         uses: actions/upload-artifact@v4

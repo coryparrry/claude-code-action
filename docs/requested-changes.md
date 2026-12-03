@@ -79,7 +79,7 @@ exact immutable SHA. A successful agent run establishes neither a push nor passi
 tests by itself; an absent `head_sha` means no downstream validation can be claimed. No-op runs and branches advanced by another writer do not produce a delivery SHA.
 Custom shell grants remain supported for workflows that deliberately need them.
 
-Automatic reviews retain one full current overview. Earlier bot overviews link to
+Adversarial reviews retain one full current overview. Earlier bot overviews link to
 the current review; historical inline findings remain attached to their reviews.
 Same-commit reruns repair incomplete overview cleanup without creating another review.
 

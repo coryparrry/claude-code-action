@@ -15,8 +15,9 @@ installation is required.
    input in agreement. Configure `contents`, `issues`, and `pull-requests`
    permissions for the operations you allow.
 
-The example enables `/codex` requests and automatic reviews of trusted users'
-non-draft, same-repository PRs. Reviews use read-only repository tools;
+The example enables `/codex` requests and opt-in adversarial reviews. Create the
+`adversarial-review` label if needed; a trusted user applies it after checks to
+an open, non-draft PR in the same repository. Reviews use read-only repository tools;
 interactive requests can implement changes. The main action separately checks
 repository access and rejects fork PRs. The base action does not perform these
 GitHub checks.
@@ -32,7 +33,7 @@ required for GitHub Actions setup or publication.
 ## GitHub authentication
 
 By default, the action uses the workflow's `GITHUB_TOKEN`. Set job permissions
-explicitly. The automatic review example needs `contents: read`, `issues: write`,
+explicitly. The opt-in review example needs `contents: read`, `issues: write`,
 and `pull-requests: write`; implementation tasks need `contents: write`.
 A token supplied through `github_token` must have the permissions needed by the
 task. `additional_permissions` cannot elevate a workflow token or an existing
