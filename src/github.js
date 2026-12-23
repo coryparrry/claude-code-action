@@ -121,11 +121,17 @@ export async function github(env, j, fetcher = fetch) {
       // GitHub documents a maximum of 3,000 files from this endpoint. This
       // inventory is for verification/publication, not a limit on agent search.
       for (let page = 1; page <= 30 && files.length < total; page++) {
-        const batch = await repo(
-          pr + "/files?per_page=100&page=" + page,
-          {},
-          12_000_000,
-        );
+        let batch;
+        try {
+          batch = await repo(
+            pr + "/files?per_page=100&page=" + page,
+            {},
+            12_000_000,
+          );
+        } catch (e) {
+          if (e instanceof RangeError || e.status === 406) break;
+          throw e;
+        }
         if (!Array.isArray(batch)) throw new Error("invalid file inventory");
         files.push(
           ...batch.map((f) =>
@@ -207,6 +213,27 @@ export async function github(env, j, fetcher = fetch) {
         if (result.length < 100) return false;
       }
       throw new Error("review history exceeds reconciliation budget");
+    },
+    async artifactPosted(name) {
+      for (let page = 1; page <= 10; page++) {
+        const rows = await repo(
+          pr + "/artifacts?commit_oid=" + j.head + "&per_page=100&page=" + page,
+          {},
+          5_000_000,
+        );
+        if (!Array.isArray(rows)) throw new Error("invalid artifact list");
+        if (
+          rows.some(
+            (r) =>
+              r.name === name &&
+              r.commit_oid === j.head &&
+              r.creator?.login === app.slug + "[bot]",
+          )
+        )
+          return true;
+        if (rows.length < 100) return false;
+      }
+      throw new Error("incomplete artifact reconciliation");
     },
     artifact: (name, body) =>
       repo(pr + "/artifacts/" + encodeURIComponent(name), {

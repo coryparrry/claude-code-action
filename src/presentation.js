@@ -29,7 +29,7 @@ const heading = (icon, title) => "<h3>" + pic(icon) + " " + title + "</h3>";
 const details = (title, body) =>
   "<details>\n<summary>" + title + "</summary>\n\n" + body + "\n\n</details>";
 const pathText = (p) =>
-  validPath(p) && !sensitive(p) ? "<code>" + esc(p) + "</code>" : null;
+  validPath(p) && !sensitive(p, p) ? "<code>" + esc(p) + "</code>" : null;
 const plain = (s, max) => safeProse(s, max) || "";
 
 function changes(groups, inventory) {
@@ -65,7 +65,10 @@ function changes(groups, inventory) {
 function flow(steps) {
   if (!Array.isArray(steps) || steps.length < 2 || steps.length > 8) return "";
   const labels = steps.map((s) =>
-    typeof s === "string" && s.length <= 100
+    typeof s === "string" &&
+    s.length <= 100 &&
+    !sensitive("", s) &&
+    !!safeProse(s, 100)
       ? s.replace(/[^\p{L}\p{N} /_.:()-]/gu, "").trim()
       : "",
   );
@@ -82,7 +85,7 @@ function flow(steps) {
     "\n```"
   );
 }
-export function coverage(draft, receipt, scope) {
+export function coverage(j, draft, receipt, scope) {
   const reviewed = new Set(
     draft.report.reviewed_paths.filter((p) => scope.inventory.has(p)),
   );
@@ -101,33 +104,40 @@ export function coverage(draft, receipt, scope) {
       omissions.set(path, "Not confirmed in the agent report.");
   }
   // Distinguish reported coverage from mechanically observed tool reads.
-  const pinned = [...reviewed].filter((p) =>
-    [...receipt.reads.values()].some((r) => r.path === p),
-  ).length;
+  const missingReceipts = [];
+  for (const p of reviewed) {
+    const file = scope.inventory.get(p);
+    const ref = file.status === "removed" ? j.mergeBase : j.head;
+    const path = file.status === "removed" ? file.previous_filename || p : p;
+    if (!receipt.reads.has(ref + ":" + path)) missingReceipts.push(p);
+  }
+  const pinned = reviewed.size - missingReceipts.length;
   return {
     reviewed: reviewed.size,
     pinned,
     gaps: Math.max(0, scope.total - reviewed.size),
     unknown: Math.max(0, scope.total - scope.inventory.size),
     omissions,
+    missingReceipts,
     partial:
       draft.report.status !== "complete" ||
       reviewed.size !== scope.total ||
       scope.inventory.size !== scope.total ||
-      !receipt.patchRead,
+      !receipt.patchRead ||
+      missingReceipts.length > 0,
   };
 }
 export function renderReview(j, draft, receipt, scope, result, marker) {
-  const c = coverage(draft, receipt, scope);
+  const c = coverage(j, draft, receipt, scope);
   const count = result.comments.length;
   const outcome = count
     ? count +
       " independently confirmed new defect" +
       (count === 1 ? "" : "s") +
       "."
-    : c.partial || result.withheld
+    : c.partial || result.withheld || result.verificationPartial
       ? "No publishable new findings; review has limitations."
-      : "No independently confirmed new defects found.";
+      : "No actionable findings proposed in the inspected change.";
   const countText =
     "Agent reported inspecting **" +
     c.reviewed +
@@ -135,7 +145,7 @@ export function renderReview(j, draft, receipt, scope, result, marker) {
     scope.total +
     "** changed files; " +
     c.pinned +
-    " have recorded immutable file reads. " +
+    " have recorded immutable source-return receipts. " +
     "GitHub diff read: " +
     (receipt.patchRead ? "recorded." : "not established.") +
     " This is static inspection, not proof of complete coverage or a passing CI run.";
@@ -158,6 +168,15 @@ export function renderReview(j, draft, receipt, scope, result, marker) {
     countText +
     gaps +
     (omissions ? "\n\n" + omissions : "") +
+    (c.missingReceipts.length
+      ? "\n\n**No pinned source receipt:** " +
+        c.missingReceipts.length +
+        " reportedly reviewed file(s). " +
+        c.missingReceipts.slice(0, 20).map(pathText).filter(Boolean).join(", ")
+      : "") +
+    (result.verificationPartial
+      ? "\n\nIndependent verification reported incomplete scope."
+      : "") +
     (c.omissions.size > 50
       ? "\n\n" + (c.omissions.size - 50) + " additional omitted paths."
       : "") +
@@ -171,7 +190,15 @@ export function renderReview(j, draft, receipt, scope, result, marker) {
     (draft.findings.length || draft.learning
       ? "A fresh verifier session checked the draft; "
       : "No independent finding verification was necessary; ") +
-    "no tests or code executed.";
+    "no tests or code executed." +
+    (receipt.requestedSpecialists
+      ? "\n\nRequested two specialists; " +
+        receipt.delegated +
+        " subagent(s) returned recorded GitHub reads. " +
+        (receipt.delegated < 2
+          ? "Delegated inspection was not fully established."
+          : "")
+      : "");
   const risk = result.risk.level;
   const body = [
     heading("walkthrough", "Walkthrough") +
@@ -209,24 +236,36 @@ export function renderReview(j, draft, receipt, scope, result, marker) {
         countText +
         "\n\nSee the inline findings; full overview exceeded GitHub's body limit."
       : body;
-  const artifact =
-    reviewBody +
-    "\n\n## Confirmed findings\n\n" +
-    (result.comments.length
-      ? result.comments
-          .map(
-            (c) =>
-              "### " +
-              pathText(c.path) +
-              " · " +
-              c.side +
-              " " +
-              c.line +
-              "\n\n" +
-              c.body,
-          )
-          .join("\n\n")
-      : "No new publishable finding. See scope and verification above.");
+  const limit = 180_000;
+  const intro =
+    Buffer.byteLength(body) <= limit - 1000
+      ? body
+      : reviewBody +
+        "\n\n**Artifact scope:** Full overview exceeded the artifact display limit; see the pinned PR for remaining detail.";
+  let artifact = intro + "\n\n## Confirmed findings\n\n";
+  let shown = 0;
+  for (const finding of result.comments) {
+    const section =
+      "### " +
+      pathText(finding.path) +
+      " · " +
+      finding.side +
+      " " +
+      finding.line +
+      "\n\n" +
+      finding.body +
+      "\n\n";
+    if (Buffer.byteLength(artifact + section) > limit - 500) break;
+    artifact += section;
+    shown++;
+  }
+  if (!result.comments.length)
+    artifact += "No new publishable finding. See scope and verification above.";
+  else if (shown < result.comments.length)
+    artifact +=
+      "**" +
+      (result.comments.length - shown) +
+      " additional confirmed findings** remain in the native inline review; omitted here because the artifact display limit was reached.";
   return {
     review: {
       commit_id: j.head,
@@ -234,7 +273,7 @@ export function renderReview(j, draft, receipt, scope, result, marker) {
       body: reviewBody + "\n\n" + marker,
       comments: result.comments,
     },
-    artifact: Buffer.byteLength(artifact) <= 180_000 ? artifact : reviewBody,
+    artifact,
     coverage: c,
   };
 }

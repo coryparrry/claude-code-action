@@ -105,6 +105,19 @@ export async function webhook(request, env) {
     !env.OPENAI_API_KEY
   )
     return new Response("not configured", { status: 503 });
+  if (
+    !["automatic", "label"].includes(env.REVIEW_MODE || "automatic") ||
+    (env.REVIEW_LABEL &&
+      (typeof env.REVIEW_LABEL !== "string" ||
+        env.REVIEW_LABEL.length > 100)) ||
+    [env.REVIEW_BUDGET_CENTS ?? "500", env.VERIFY_BUDGET_CENTS ?? "250"].some(
+      (v) =>
+        !Number.isSafeInteger(Number(v)) ||
+        Number(v) < 1 ||
+        Number(v) > 100_000,
+    )
+  )
+    return new Response("invalid review configuration", { status: 503 });
   let raw;
   try {
     raw = await readBounded(request, MAX_WEBHOOK_BYTES);

@@ -86,17 +86,44 @@ async function reviewJob(j, store, client, agents, env) {
       pr.base?.ref === j.baseRef
     )
       await store.promote(j);
-    return finish(store, agents, change);
+    return finish(
+      store,
+      agents,
+      store.state.reviewPublished ? "published" : change,
+    );
   }
-  if (await client.prior(revisionMarker))
-    return finish(store, agents, "already-published");
-  if (store.state.publicationIntent) {
+  const prior = await client.prior(revisionMarker);
+  if (prior) {
+    // An existing completed review before this job should never buy another
+    // analysis. If ours already posted but the artifact did not, resume the
+    // supplementary artifact using the same remote reports.
+    if (!store.state.reviewer || !store.state.publishMemoryIds)
+      return finish(store, agents, "already-published");
+    if (!store.state.reviewPublished)
+      await store.save({
+        reviewPublished: Date.now(),
+        publicationIntent: null,
+      });
+  } else if (store.state.reviewPublished) {
+    // A removed/unreadable previously published review is not permission to repost.
+    return finish(store, agents, { needsRedelivery: true });
+  }
+  if (store.state.publicationIntent && !store.state.reviewPublished) {
     // A write may have succeeded despite a lost reply; never blindly post again.
     if (Date.now() - store.state.publicationIntent < 120_000) return POLL;
     return finish(store, agents, { needsRedelivery: true });
   }
-  if (store.state.nonce && Date.now() - store.state.startedAt > MAX_AGE)
+  if (
+    store.state.nonce &&
+    !store.state.reviewPublished &&
+    Date.now() - store.state.startedAt > MAX_AGE
+  )
     return finish(store, agents, { needsRedelivery: true });
+  if (
+    store.state.reviewPublished &&
+    Date.now() - store.state.reviewPublished > 10 * 60_000
+  )
+    return finish(store, agents, "published");
   if (!store.state.pin) {
     const comparison = await client.diff();
     if (!DIGEST.test(comparison.merge_base_commit?.sha || ""))
@@ -128,6 +155,13 @@ async function reviewJob(j, store, client, agents, env) {
     );
     if (!session) return POLL;
   }
+  // Do not download the completed reviewer transcript on every verifier poll.
+  // Only rebuild a draft when starting verification or after it is complete.
+  let verifierTurn = null;
+  if (store.state.verifier) {
+    verifierTurn = await agents.turn(store.state.verifier);
+    if (!verifierTurn) return POLL;
+  }
   const reviewTurn = await agents.turn(store.state.reviewer);
   if (!reviewTurn) return POLL;
   const receipt = await agents.report(
@@ -137,7 +171,9 @@ async function reviewJob(j, store, client, agents, env) {
     { subagents: parallel },
   );
   const draft = prepareCandidate(receipt.value, pinned);
-  const remembered = await client.remembered();
+  const remembered = store.state.publishMemoryIds
+    ? store.state.publishMemoryIds.map((id) => ({ id }))
+    : await client.remembered();
   let verification = null;
   if (draft.findings.length || draft.learning) {
     if (!store.state.verifier) {
@@ -152,7 +188,7 @@ async function reviewJob(j, store, client, agents, env) {
       );
       if (!session) return POLL;
     }
-    const turn = await agents.turn(store.state.verifier);
+    const turn = verifierTurn || (await agents.turn(store.state.verifier));
     if (!turn) return POLL;
     verification = await agents.report(store.state.verifier, turn, pinned);
   }
@@ -174,47 +210,77 @@ async function reviewJob(j, store, client, agents, env) {
     result,
     revisionMarker,
   );
-  await store.stage(j, result.tags, result.learning);
-  const live = revisionChange(j, await client.pr());
-  if (live) return finish(store, agents, live);
-  if (await client.prior(revisionMarker))
-    return finish(store, agents, "already-published");
-  const latest = await client.pr();
-  const finalChange = revisionChange(j, latest);
-  if (finalChange) return finish(store, agents, finalChange);
-  if (latest.changed_files !== pinned.total)
-    return finish(store, agents, { needsRedelivery: true });
-  // Mark before the external write. Keep the remote session IDs instead of
-  // persisting sensitive reports; retry publication-only rate limits from the
-  // same finished sessions, never repurchase either analysis.
-  await store.save({ publicationIntent: Date.now() });
-  try {
-    await client.post(report.review);
-  } catch (e) {
-    if (e.status === 429) {
-      await store.save({ publicationIntent: null });
-      return { wait: Math.max(1000, Math.min(300_000, e.retryAfter || 5000)) };
-    }
-    try {
-      if (await client.prior(revisionMarker))
-        return finish(store, agents, "already-published");
-    } catch {}
-    return POLL;
-  }
-  // A native commit-associated PR artifact is supplementary; a preview API
-  // permission/availability error must not duplicate the published review.
-  try {
-    if (!revisionChange(j, await client.pr()))
-      await client.artifact(
-        "OpenAI-review-" + j.head.slice(0, 12) + "-" + j.base.slice(0, 12),
-        report.artifact,
-      );
-  } catch (e) {
-    console.warn("review artifact unavailable", {
-      repo: j.repo,
-      pr: j.number,
-      status: e.status || 0,
+  if (!store.state.reviewPublished) {
+    await store.stage(j, result.tags, result.learning);
+    const live = revisionChange(j, await client.pr());
+    if (live) return finish(store, agents, live);
+    if (await client.prior(revisionMarker))
+      return finish(store, agents, "already-published");
+    const latest = await client.pr();
+    const finalChange = revisionChange(j, latest);
+    if (finalChange) return finish(store, agents, finalChange);
+    if (latest.changed_files !== pinned.total)
+      return finish(store, agents, { needsRedelivery: true });
+    // Freeze only known finding IDs (not prose) to reconstruct an exact report
+    // after our own just-posted comments enter PR history.
+    await store.save({
+      publicationIntent: Date.now(),
+      publishMemoryIds: remembered.map((r) => r.id),
     });
+    try {
+      await client.post(report.review);
+      await store.save({
+        reviewPublished: Date.now(),
+        publicationIntent: null,
+      });
+    } catch (e) {
+      if (e.status === 429) {
+        await store.save({ publicationIntent: null });
+        return {
+          wait: Math.max(1000, Math.min(300_000, e.retryAfter || 5000)),
+        };
+      }
+      try {
+        if (await client.prior(revisionMarker))
+          await store.save({
+            reviewPublished: Date.now(),
+            publicationIntent: null,
+          });
+      } catch {}
+      if (!store.state.reviewPublished) return POLL;
+    }
+  }
+  // Separately recoverable artifact publication, keyed by the exact revision.
+  // Upsert by name and dedupe the existing bot-owned artifact after a lost reply.
+  if (!store.state.artifactDone) {
+    const name =
+      "OpenAI-review-" +
+      j.head.slice(0, 12) +
+      "-" +
+      j.base.slice(0, 12) +
+      "-" +
+      refKey(j.baseRef);
+    try {
+      if (revisionChange(j, await client.pr()))
+        return finish(store, agents, "published");
+      if (!(await client.artifactPosted(name)))
+        await client.artifact(name, report.artifact);
+      await store.save({ artifactDone: true });
+    } catch (e) {
+      if (![400, 403, 404, 409, 422].includes(e.status)) {
+        // Any uncertain or transient response can be reconciled without
+        // repurchasing analysis or posting a new review.
+        return {
+          wait: Math.max(1000, Math.min(60_000, e.retryAfter || 15_000)),
+        };
+      }
+      console.warn("review artifact unavailable", {
+        repo: j.repo,
+        pr: j.number,
+        status: e.status || 0,
+      });
+      await store.save({ artifactDone: true });
+    }
   }
   // A merge can race with the publication. Read current state and promote
   // only if GitHub confirms that exact head, reviewed base branch and review marker.

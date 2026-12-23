@@ -170,6 +170,12 @@ test("a 45-file PR is not limited to 30 files and uses separate caller/test suba
   assert.equal(fake.prompts[0].parallel, true);
   assert.equal(posted[0].comments[0].path, "src/file44.ts");
   assert.match(posted[0].body, /45 of 45/);
+  assert.match(
+    posted[0].body,
+    /2 subagent\(s\) returned recorded GitHub reads/,
+  );
+  assert.ok(fake.calls.some((x) => x.path.endsWith("/child_callers/items")));
+  assert.ok(fake.calls.some((x) => x.path.endsWith("/child_tests/items")));
 });
 test("partial coverage lists unread paths and never calls a partial review clean", async () => {
   const fake = fakeAgents({
@@ -374,10 +380,7 @@ test("ambiguous publication is not blindly reposted; reconcile marker after rest
   assert.ok((await runJob(job, store, client, env, fake.fetch)).wait);
   assert.ok((await runJob(job, store, client, env, fake.fetch)).wait);
   published = true;
-  assert.equal(
-    await runJob(job, store, client, env, fake.fetch),
-    "already-published",
-  );
+  assert.equal(await runJob(job, store, client, env, fake.fetch), "published");
   assert.equal(posts, 1);
   assert.equal(fake.created.length, 2);
 });
@@ -423,4 +426,120 @@ test("failed, cancelled, waiting or malformed agent report does not publish a cl
     assert.equal(fake.created.length, 1);
     assert.equal(fake.sessions.size, 0);
   }
+});
+
+test("a nominal diff call and model-reported coverage without pinned reads stays partial", async () => {
+  const fake = fakeAgents({
+      noReads: true,
+      draft: (j) => draftReport(j, [], { learning: null }),
+    }),
+    posted = [];
+  assert.equal(
+    await runJob(
+      job,
+      savedStore(),
+      { ...goodClient(), post: async (p) => posted.push(p) },
+      env,
+      fake.fetch,
+    ),
+    "published",
+  );
+  assert.match(posted[0].body, /Incomplete coverage/);
+  assert.match(posted[0].body, /No pinned source receipt/);
+  assert.match(posted[0].body, /No publishable new findings/);
+});
+test("finished reviewer history is not repeatedly downloaded while verifier works", async () => {
+  let pending = true;
+  const fake = fakeAgents({
+      turnStatus: (r) =>
+        r.phase === "verifier" && pending ? "in_progress" : "completed",
+    }),
+    store = savedStore();
+  const client = goodClient();
+  assert.ok((await runJob(job, store, client, env, fake.fetch)).wait);
+  const route = "/agents/sessions/" + store.state.reviewer + "/items";
+  assert.equal(fake.calls.filter((x) => x.path === route).length, 1);
+  for (let i = 0; i < 4; i++)
+    assert.ok((await runJob(job, store, client, env, fake.fetch)).wait);
+  assert.equal(fake.calls.filter((x) => x.path === route).length, 1);
+  pending = false;
+  assert.equal(await runJob(job, store, client, env, fake.fetch), "published");
+  assert.equal(fake.calls.filter((x) => x.path === route).length, 2);
+});
+test("native Artifact 503 recovers after published review without new sessions or lost findings", async () => {
+  const fake = fakeAgents(),
+    store = savedStore();
+  let posts = 0,
+    puts = 0,
+    published = false,
+    art = "";
+  const client = {
+    ...goodClient(),
+    prior: async () => published,
+    remembered: async () =>
+      published
+        ? [{ id: "fedcba987654", path: "app.ts", body: "just posted" }]
+        : [],
+    post: async () => {
+      posts++;
+      published = true;
+    },
+    artifact: async (n, b) => {
+      puts++;
+      if (puts === 1)
+        throw Object.assign(new Error("offline"), { status: 503 });
+      art = b;
+    },
+  };
+  assert.ok((await runJob(job, store, client, env, fake.fetch)).wait);
+  assert.equal(await runJob(job, store, client, env, fake.fetch), "published");
+  assert.equal(posts, 1);
+  assert.equal(puts, 2);
+  assert.equal(fake.created.length, 2);
+  assert.match(art, /First match is skipped/);
+  assert.equal(fake.sessions.size, 0);
+});
+test("lost native Artifact response reconciles via its commit-associated identity", async () => {
+  const fake = fakeAgents(),
+    store = savedStore();
+  let posted = false,
+    puts = 0,
+    artifact = false;
+  const client = {
+    ...goodClient(),
+    prior: async () => posted,
+    post: async () => {
+      posted = true;
+    },
+    artifactPosted: async () => artifact,
+    artifact: async () => {
+      puts++;
+      artifact = true;
+      throw Error("lost response");
+    },
+  };
+  assert.ok((await runJob(job, store, client, env, fake.fetch)).wait);
+  assert.equal(await runJob(job, store, client, env, fake.fetch), "published");
+  assert.equal(puts, 1);
+  assert.equal(fake.created.length, 2);
+});
+test("bad budget/mode fails closed before webhook enqueue", async () => {
+  const raw = JSON.stringify(event());
+  for (const settings of [
+    { REVIEW_MODE: "typo" },
+    { REVIEW_BUDGET_CENTS: "NaN" },
+    { VERIFY_BUDGET_CENTS: "0" },
+  ])
+    assert.equal(
+      (
+        await webhook(
+          req(raw, {
+            "x-hub-signature-256": signature(raw),
+            "x-github-event": "pull_request",
+          }),
+          { ...env, ...settings },
+        )
+      ).status,
+      503,
+    );
 });

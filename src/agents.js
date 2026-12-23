@@ -1,6 +1,7 @@
 // Managed Agents API transport and durable, recoverable resource creation.
 // The built-in code-review agent supplies its own instructions and read-only MCP tools.
 import { remoteJSON } from "./github.js";
+import { createHash } from "node:crypto";
 
 const ROOT = "https://api.openai.com/v1";
 const AGENT = "openai-code-review-v1";
@@ -180,7 +181,8 @@ export class Agents {
     const reads = new Map();
     let text,
       patchRead = false,
-      successfulCalls = 0;
+      successfulCalls = 0,
+      delegated = 0;
     const consume = (item, root) => {
       if (
         root &&
@@ -205,7 +207,8 @@ export class Agents {
       if (receipt.path) {
         const id = receipt.sha + ":" + receipt.path;
         const old = reads.get(id);
-        if (old) old.texts = [...new Set([...old.texts, ...receipt.texts])];
+        if (old)
+          old.digests = [...new Set([...old.digests, ...receipt.digests])];
         else reads.set(id, receipt);
       }
     };
@@ -214,14 +217,17 @@ export class Agents {
     // subagent receipts instead of treating their narrative summaries as proof.
     if (subagents) {
       const page = await this.call(prefix + "/subagents?limit=100");
-      if (!Array.isArray(page.data) || page.has_more || page.data.length > 20)
+      if (!Array.isArray(page.data) || page.has_more || page.data.length > 100)
         throw new ReviewError("incomplete subagent history");
-      for (const child of page.data)
+      for (const child of page.data) {
+        const before = successfulCalls;
         await this.items(
           prefix + "/subagents/" + requireId(child.id) + "/items",
           null,
           (item) => consume(item, false),
         );
+        if (successfulCalls > before) delegated++;
+      }
     }
     if (!text || Buffer.byteLength(text) > 350_000 || !successfulCalls)
       throw new ReviewError("missing final report or successful GitHub reads");
@@ -231,7 +237,14 @@ export class Agents {
     } catch {
       throw new ReviewError("agent report not valid JSON");
     }
-    return { value, reads, patchRead, successfulCalls };
+    return {
+      value,
+      reads,
+      patchRead,
+      successfulCalls,
+      delegated,
+      requestedSpecialists: subagents ? 2 : 0,
+    };
   }
   async remove(path) {
     try {
@@ -342,7 +355,19 @@ export function githubReceipt(item, j) {
     return {
       path: arg.path.replace(/^\//, ""),
       sha: arg.sha || arg.ref,
-      texts,
+      // Hash the returned source immediately instead of retaining potentially
+      // hundreds of large MCP files in the alarm's memory.
+      digests: [
+        ...new Set(
+          texts.map((text) => {
+            const buf = Buffer.from(text, "utf8");
+            return createHash("sha1")
+              .update("blob " + buf.length + "\0")
+              .update(buf)
+              .digest("hex");
+          }),
+        ),
+      ],
     };
   }
   return null;

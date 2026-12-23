@@ -125,6 +125,7 @@ test(
       if (parts[6] === "files") return Response.json([file]);
       if (parts[6] === "comments") return Response.json([]);
       if (parts[6] === "artifacts") {
+        if (req.method === "GET") return Response.json([]);
         assert.equal(req.method, "PUT");
         const b = await req.json();
         assert.equal(b.commit_oid, head);

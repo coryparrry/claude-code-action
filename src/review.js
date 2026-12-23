@@ -25,7 +25,6 @@ const FORMATS = [
   "yaml",
   "md",
 ];
-const bytes = (s) => Buffer.byteLength(s);
 export function family(path) {
   let ext = path.split(".").at(-1)?.toLowerCase();
   if (ext === "tsx" || ext === "jsx") ext = ext.slice(0, 2);
@@ -249,6 +248,8 @@ export function collect(files, total) {
     if (inventory.has(path)) throw new ReviewError("duplicate changed path");
     inventory.set(path, f);
   }
+  if (inventory.size > total)
+    throw new ReviewError("changed-file inventory exceeds pinned count");
   return { inventory, total };
 }
 function findingAnchor(f, inventory) {
@@ -294,7 +295,7 @@ export function prepareCandidate(report, j) {
     if (
       !f ||
       !validPath(f.path) ||
-      sensitive(f.path, f.evidence) ||
+      sensitive(f.path, f.path + "\n" + f.evidence) ||
       !Number.isSafeInteger(f.line) ||
       f.line <= 0 ||
       !["LEFT", "RIGHT"].includes(f.side) ||
@@ -325,7 +326,7 @@ export function prepareCandidate(report, j) {
   const learning =
     l &&
     validPath(l.path) &&
-    !sensitive(l.path, l.note) &&
+    !sensitive(l.path, l.path + "\n" + l.note) &&
     plain(l.note, 500) &&
     l.source?.path === l.path &&
     l.source?.revision === "head" &&
@@ -344,10 +345,10 @@ function validCitation(c) {
     typeof c.evidence === "string" &&
     !!c.evidence.trim() &&
     c.evidence.length <= 2000 &&
-    !sensitive(c.path, c.evidence)
+    !sensitive(c.path, c.path + "\n" + c.evidence)
   );
 }
-async function sourceLine(client, sha, c, cache) {
+async function sourceLine(client, sha, c, cache, needed) {
   const key = sha + ":" + c.path;
   if (!cache.has(key)) {
     let decoded = null;
@@ -369,8 +370,20 @@ async function sourceLine(client, sha, c, cache) {
           .digest("hex");
         if (buf.length === b.size && hash === b.sha) {
           const s = new TextDecoder("utf-8", { fatal: true }).decode(buf);
-          if (!s.includes("\0") && !sensitive(c.path, s))
-            decoded = s.split(/\r?\n/);
+          if (!s.includes("\0") && !sensitive(c.path, s)) {
+            const all = s.split(/\r?\n/);
+            // Cache only the requested lines and authenticated blob hash, never
+            // large file bodies from dozens of candidates.
+            decoded = {
+              sha: b.sha,
+              lines: new Map(
+                [...(needed.get(key) || [])].map((line) => [
+                  line,
+                  all[line - 1],
+                ]),
+              ),
+            };
+          }
         }
       }
     } catch (e) {
@@ -383,18 +396,19 @@ async function sourceLine(client, sha, c, cache) {
     }
     cache.set(key, decoded);
   }
-  return cache.get(key)?.[c.line - 1];
+  return cache.get(key);
 }
-async function inspected(c, j, reads, client, cache) {
+async function inspected(c, j, reads, client, cache, needed) {
   if (!validCitation(c)) return false;
   const sha = c.revision === "head" ? j.head : j.mergeBase;
   const receipt = reads.get(sha + ":" + c.path);
-  if (
-    !receipt ||
-    !receipt.texts.some((s) => s.split(/\r?\n/).includes(c.evidence))
-  )
-    return false;
-  return (await sourceLine(client, sha, c, cache)) === c.evidence;
+  if (!receipt) return false;
+  const source = await sourceLine(client, sha, c, cache, needed);
+  return (
+    !!source &&
+    receipt.digests.includes(source.sha) &&
+    source.lines.get(c.line) === c.evidence
+  );
 }
 function sameCitation(a, b) {
   return (
@@ -445,7 +459,19 @@ export async function verifyReport(
     draft.findings.some((f) => !decisions.has(f.candidate_id))
   )
     throw new ReviewError("independent verdict missing or duplicate");
-  const cache = new Map();
+  const cache = new Map(),
+    needed = new Map();
+  for (const c of [
+    ...report.decisions.flatMap((d) =>
+      Array.isArray(d.source_checks) ? d.source_checks : [],
+    ),
+    report.learning_source,
+  ]) {
+    if (!validCitation(c)) continue;
+    const key = (c.revision === "head" ? j.head : j.mergeBase) + ":" + c.path;
+    if (!needed.has(key)) needed.set(key, new Set());
+    needed.get(key).add(c.line);
+  }
   for (const f of draft.findings) {
     const d = decisions.get(f.candidate_id),
       id = idFor(f.path, f.title);
@@ -484,7 +510,7 @@ export async function verifyReport(
     }
     let verified = true;
     for (const c of d.source_checks)
-      if (!(await inspected(c, j, verification.reads, client, cache))) {
+      if (!(await inspected(c, j, verification.reads, client, cache, needed))) {
         verified = false;
         break;
       }
@@ -531,6 +557,7 @@ export async function verifyReport(
       verification.reads,
       client,
       cache,
+      needed,
     ))
   )
     learning = { path: draft.learning.path, note: draft.learning.note };
@@ -541,5 +568,6 @@ export async function verifyReport(
     repeated,
     learning,
     risk: report.risk,
+    verificationPartial: report.status === "partial",
   };
 }

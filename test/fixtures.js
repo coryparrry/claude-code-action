@@ -146,6 +146,7 @@ export function goodClient(pr = event().pull_request) {
     remembered: async () => [],
     post: async () => {},
     artifact: async () => {},
+    artifactPosted: async () => false,
   };
 }
 export function fakeAgents(options = {}) {
@@ -211,6 +212,7 @@ export function fakeAgents(options = {}) {
         assert.ok(vaults.has(route[2]));
       }
       const row = { id, metadata: b.metadata };
+      if (map === credentials) row.vault = route[2];
       if (map === sessions) {
         assert.equal(b.agent_id, "openai-code-review-v1");
         assert.deepEqual(b.environment, { type: "none" });
@@ -274,7 +276,8 @@ export function fakeAgents(options = {}) {
         const id = route[2];
         vaults.delete(id);
         // The real vault deletes/archives attached credentials.
-        credentials.clear();
+        for (const [key, c] of credentials)
+          if (c.vault === id) credentials.delete(key);
       } else sessions.delete(route[3]);
       return new Response(null, { status: 204 });
     }
@@ -289,27 +292,39 @@ export function fakeAgents(options = {}) {
         { id: turnId, session_id: row.id, subagent_id: null, status },
       ]);
     }
-    if (route[4] === "subagents" && route.length === 5) return page([]);
+    const j = row.j;
+    const read = (path = "app.ts", sha = j.head) => ({
+      id: "read_" + path,
+      turn_id: turnId,
+      type: "mcp_call",
+      status: "completed",
+      error: null,
+      server_label: "github",
+      name: "get_file_contents",
+      arguments: { owner: j.owner, repo: j.name, path, sha },
+      output: {
+        content: [
+          {
+            type: "resource",
+            resource: { text: sha === mergeBase ? oldContent : content },
+          },
+        ],
+      },
+    });
+    if (route[4] === "subagents" && route.length === 5)
+      return page(
+        row.parallel ? [{ id: "child_callers" }, { id: "child_tests" }] : [],
+      );
+    if (route[4] === "subagents" && route[6] === "items") {
+      const paths = row.report.reviewed_paths || [];
+      const mid = Math.ceil(paths.length / 2);
+      const subset =
+        route[5] === "child_callers" ? paths.slice(0, mid) : paths.slice(mid);
+      return page(
+        subset.map((p) => ({ ...read(p), turn_id: "child_turn_" + route[5] })),
+      );
+    }
     if (route[4] === "items") {
-      const j = row.j;
-      const read = (path = "app.ts", sha = j.head) => ({
-        id: "read_" + path,
-        turn_id: turnId,
-        type: "mcp_call",
-        status: "completed",
-        error: null,
-        server_label: "github",
-        name: "get_file_contents",
-        arguments: { owner: j.owner, repo: j.name, path, sha },
-        output: {
-          content: [
-            {
-              type: "resource",
-              resource: { text: sha === mergeBase ? oldContent : content },
-            },
-          ],
-        },
-      });
       const items = [
         {
           id: "patch",
@@ -327,7 +342,7 @@ export function fakeAgents(options = {}) {
           },
           output: { content: [{ type: "text", text: "diff" }] },
         },
-        ...(options.noReads
+        ...(options.noReads || row.parallel
           ? []
           : [
               read(),
