@@ -101,8 +101,17 @@ export class ReviewRoom extends DurableObject {
       const done = ((await tx.get("done")) || []).filter(
         (x) => x.t > now - 30 * DAY,
       );
-      if (done.some((x) => x.id === id) || queue.some((x) => x.id === id))
+      if (done.some((x) => x.id === id)) return 202;
+      const existing = queue.find((x) => x.id === id);
+      if (existing) {
+        // A same-head ready/reopen can arrive while GitHub's earlier draft/closed
+        // snapshot is in flight. Remember at most one wakeup; never enqueue twice.
+        if (existing.attempt && !existing.recheck) {
+          existing.recheck = true;
+          await tx.put("queue", queue);
+        }
         return 202;
+      }
       // Bound the whole installation/repository room. Never drop accepted jobs.
       if (queue.length >= 64) return 503;
       queue.push({ id, job, due: now, attempt: 0 });
@@ -125,6 +134,7 @@ export class ReviewRoom extends DurableObject {
         return null;
       }
       candidate.attempt++;
+      candidate.recheck = false;
       // Recover after an isolate/process loss, including an ambiguous GitHub POST.
       candidate.due = now + 10 * 60_000;
       await tx.put("queue", queue);
@@ -168,8 +178,15 @@ export class ReviewRoom extends DurableObject {
       );
       if (i < 0) return;
       if (result || task.attempt >= 5) {
-        queue.splice(i, 1);
-        if (result?.needsRedelivery) {
+        const [finished] = queue.splice(i, 1);
+        if (result === "stale" && finished.recheck) {
+          queue.push({
+            id: task.id,
+            job: task.job,
+            due: Date.now() + 100,
+            attempt: 0,
+          });
+        } else if (result?.needsRedelivery) {
           console.error("review needs webhook redelivery", {
             repo: task.job.repo,
             pr: task.job.number,

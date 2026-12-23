@@ -60,7 +60,8 @@ test(
       assert.equal(config.env[k].type, "secret");
       config.env[k] = { type: "text", value: v };
     }
-    let failOnce = false;
+    let failOnce = false,
+      gate = null;
     const handler = async (req) => {
       const u = new URL(req.url);
       calls.push(req.method + " " + u.pathname);
@@ -119,8 +120,16 @@ test(
           content: Buffer.from(content).toString("base64"),
         });
       }
-      if (parts[4] === "pulls" && parts.length === 6)
-        return Response.json(prs.get(k));
+      if (parts[4] === "pulls" && parts.length === 6) {
+        const priorSnapshot = structuredClone(prs.get(k));
+        if (gate?.key === k) {
+          const g = gate;
+          gate = null;
+          g.signal();
+          await g.released;
+        }
+        return Response.json(priorSnapshot);
+      }
       if (parts[6] === "reviews") {
         if (req.method === "GET") return Response.json(reviews.get(k) || []);
         const review = await req.json();
@@ -231,6 +240,35 @@ test(
       current.pull_request.state = "open";
       current.action = transition;
       assert.equal(await send(current), 202);
+      await waitFor(() => reviews.has("18:" + n));
+      assert.equal(reviews.get("18:" + n).length, 1);
+    }
+
+    for (const [n, transition] of [
+      [20, "ready_for_review"],
+      [21, "reopened"],
+    ]) {
+      const current = put(n),
+        original = structuredClone(current);
+      if (transition === "ready_for_review") current.pull_request.draft = true;
+      else current.pull_request.state = "closed";
+      const started = Promise.withResolvers(),
+        release = Promise.withResolvers();
+      gate = {
+        key: "18:" + n,
+        signal: started.resolve,
+        released: release.promise,
+      };
+      assert.equal(await send(original), 202);
+      await started.promise;
+      current.pull_request.draft = false;
+      current.pull_request.state = "open";
+      current.action = transition;
+      try {
+        assert.equal(await send(current), 202);
+      } finally {
+        release.resolve();
+      }
       await waitFor(() => reviews.has("18:" + n));
       assert.equal(reviews.get("18:" + n).length, 1);
     }
