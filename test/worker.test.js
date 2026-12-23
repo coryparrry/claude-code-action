@@ -60,10 +60,18 @@ test(
       assert.equal(config.env[k].type, "secret");
       config.env[k] = { type: "text", value: v };
     }
+    let failOnce = false;
     const handler = async (req) => {
       const u = new URL(req.url);
       calls.push(req.method + " " + u.pathname);
       if (u.host === "api.openai.com") {
+        if (failOnce) {
+          failOnce = false;
+          return new Response(null, {
+            status: 429,
+            headers: { "retry-after": "1" },
+          });
+        }
         const payload = await req.json();
         assert.equal(payload.store, false);
         mem.push(JSON.parse(payload.input).historicalReviewTopics);
@@ -97,7 +105,9 @@ test(
         n = Number(parts[5]),
         k = r + ":" + n;
       if (parts[4] === "compare") {
-        assert.equal(parts[5], base + "..." + head);
+        assert.ok(
+          [base, "c".repeat(40)].some((b) => parts[5] === b + "..." + head),
+        );
         return Response.json({ files: [file] });
       }
       if (parts[4] === "git") {
@@ -191,5 +201,38 @@ test(
     assert.equal(await send(e5), 202);
     await waitFor(() => reviews.has("19:1"));
     assert.deepEqual(mem.at(-1), []);
+    const isolated = put(11, 18, 26);
+    assert.equal(await send(isolated), 202);
+    await waitFor(() => reviews.has("18:11"));
+    assert.deepEqual(mem.at(-1), []); // same repo id, different installation
+    const staleBase = put(12),
+      old = structuredClone(staleBase);
+    staleBase.pull_request.base.sha = "c".repeat(40);
+    failOnce = true;
+    assert.equal(await send(old), 202);
+    await waitFor(() => reviews.has("18:12"));
+    assert.equal(reviews.get("18:12").length, 1);
+    assert.ok(reviews.get("18:12")[0].body.includes("c".repeat(40)));
+    assert.equal(failOnce, false);
+    for (const [n, transition] of [
+      [14, "ready_for_review"],
+      [16, "reopened"],
+    ]) {
+      const current = put(n),
+        original = structuredClone(current);
+      if (transition === "ready_for_review") current.pull_request.draft = true;
+      else current.pull_request.state = "closed";
+      assert.equal(await send(original), 202);
+      // Drain an unrelated later job in this same room to establish that the first skipped.
+      assert.equal(await send(put(n + 1)), 202);
+      await waitFor(() => reviews.has("18:" + (n + 1)));
+      assert.equal(reviews.has("18:" + n), false);
+      current.pull_request.draft = false;
+      current.pull_request.state = "open";
+      current.action = transition;
+      assert.equal(await send(current), 202);
+      await waitFor(() => reviews.has("18:" + n));
+      assert.equal(reviews.get("18:" + n).length, 1);
+    }
   },
 );

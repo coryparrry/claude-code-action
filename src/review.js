@@ -103,6 +103,10 @@ export function collect(files, total) {
       continue;
     const lines = anchorMap(patch);
     if (!lines?.size) continue;
+    const added = [...lines.keys()].filter((key) =>
+      key.startsWith("RIGHT:"),
+    ).length;
+    if (added !== f.additions || lines.size - added !== f.deletions) continue;
     used += bytes(patch);
     items.push({ path: p, patch, sha: f.sha, status: f.status });
     anchors.set(p, lines);
@@ -310,15 +314,19 @@ export function summary(j, scope, result, marker) {
       " " + result.rejected + " proposed finding(s) did not pass validation.";
   return body + "\n\n" + marker;
 }
-export function matches(j, pr) {
-  return (
-    pr.state === "open" &&
-    !pr.draft &&
-    pr.base?.repo?.id === j.repo &&
-    pr.number === j.number &&
-    pr.head?.sha === j.head &&
-    pr.base.sha === j.base
-  );
+function revisionChange(j, pr) {
+  if (
+    pr.state !== "open" ||
+    pr.draft ||
+    pr.base?.repo?.id !== j.repo ||
+    pr.number !== j.number ||
+    pr.head?.sha !== j.head
+  )
+    return "stale";
+  if (!DIGEST.test(pr.base?.sha || ""))
+    throw new Error("invalid base revision");
+  // GitHub does not necessarily emit a PR event when its target branch advances.
+  return pr.base.sha === j.base ? null : { repin: pr.base.sha };
 }
 export async function runJob(j, store, client, env, fetcher = fetch) {
   const pr = await client.pr();
@@ -332,7 +340,8 @@ export async function runJob(j, store, client, env, fetcher = fetch) {
       await store.promote(j);
     return "merge-checked";
   }
-  if (!matches(j, pr)) return "stale";
+  let change = revisionChange(j, pr);
+  if (change) return change;
   const marker =
     "<!-- openai-pr-review:v2:" +
     j.repo +
@@ -344,6 +353,9 @@ export async function runJob(j, store, client, env, fetcher = fetch) {
     j.head +
     " -->";
   if (await client.prior(marker)) return "already-published";
+  // A previous alarm finished inference but lost its isolate during publication.
+  // Never purchase the same analysis again automatically or persist its prose.
+  if (store.prepared) return { needsRedelivery: true };
   let comparison;
   try {
     comparison = await client.diff();
@@ -361,15 +373,36 @@ export async function runJob(j, store, client, env, fetcher = fetch) {
     client,
     fetcher,
   );
-  if (!matches(j, await client.pr())) return "stale";
   await store.stage(j, result.tags);
-  if (await client.prior(marker)) return "already-published";
-  if (!matches(j, await client.pr())) return "stale";
-  await client.post({
+  const review = {
     commit_id: j.head,
     event: "COMMENT",
     body: summary(j, scope, result, marker),
     comments: result.comments,
-  });
-  return "published";
+  };
+  // Keep the validated report in this invocation only. A short, definite 429 can
+  // retry in memory. An ambiguous write is reconciled, not posted blindly.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      change = revisionChange(j, await client.pr());
+      if (change) return change;
+      if (await client.prior(marker)) return "already-published";
+      change = revisionChange(j, await client.pr());
+      if (change) return change;
+      await client.post(review);
+      return "published";
+    } catch (e) {
+      if (attempt === 0 && e.status === 429 && (e.retryAfter || 0) <= 2000) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.max(50, e.retryAfter || 0)),
+        );
+        continue;
+      }
+      try {
+        if (await client.prior(marker)) return "already-published";
+      } catch {}
+      return { needsRedelivery: true };
+    }
+  }
+  return { needsRedelivery: true };
 }

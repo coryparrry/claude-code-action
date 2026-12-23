@@ -186,11 +186,12 @@ test("lost GitHub write response reconciles same marker without double posting o
       throw new Error("no response");
     },
   };
-  await assert.rejects(
-    runJob(job, notes, client, env, async () => {
+  assert.equal(
+    await runJob(job, notes, client, env, async () => {
       calls++;
       return model();
     }),
+    "already-published",
   );
   assert.equal(
     await runJob(job, notes, client, env, model),
@@ -212,4 +213,81 @@ test("refusals and truncated model responses are not clean reviews", async () =>
       runJob(job, notes, client, env, async () => Response.json(data)),
     );
   }
+});
+
+test("an entire omitted hunk is a coverage gap, even when the returned hunk parses", () => {
+  assert.equal(
+    collect([{ ...file, additions: 12, deletions: 9 }], 1).covered,
+    0,
+  );
+  assert.equal(
+    collect([{ ...file, additions: 1, deletions: 1 }], 1).covered,
+    1,
+  );
+});
+test("changed target branch is re-pinned at every publication boundary without a new webhook", async () => {
+  for (const point of [1, 2, 3]) {
+    let n = 0;
+    const newer = "f".repeat(40);
+    const client = {
+      ...goodClient(),
+      pr: async () =>
+        ++n === point ? { ...pr, base: { ...pr.base, sha: newer } } : pr,
+      post: () => assert.fail(),
+    };
+    assert.deepEqual(await runJob(job, notes, client, env, model), {
+      repin: newer,
+    });
+  }
+});
+
+test("publication rate limiting retries the validated result, not a paid inference", async () => {
+  let paid = 0,
+    posts = 0;
+  const client = {
+    ...goodClient(),
+    post: async () => {
+      if (++posts === 1)
+        throw Object.assign(new Error("limited"), {
+          status: 429,
+          retryAfter: 1,
+        });
+    },
+  };
+  assert.equal(
+    await runJob(job, notes, client, env, async () => {
+      paid++;
+      return model();
+    }),
+    "published",
+  );
+  assert.equal(posts, 2);
+  assert.equal(paid, 1);
+});
+test("long publication outage or interrupted publication parks for explicit redelivery", async () => {
+  let paid = 0,
+    posts = 0;
+  const inference = async () => {
+    paid++;
+    return model();
+  };
+  const client = {
+    ...goodClient(),
+    post: async () => {
+      posts++;
+      throw Object.assign(new Error("limited"), {
+        status: 429,
+        retryAfter: 60_000,
+      });
+    },
+  };
+  assert.deepEqual(await runJob(job, notes, client, env, inference), {
+    needsRedelivery: true,
+  });
+  assert.deepEqual(
+    await runJob(job, { ...notes, prepared: true }, client, env, inference),
+    { needsRedelivery: true },
+  );
+  assert.equal(paid, 1);
+  assert.equal(posts, 1);
 });

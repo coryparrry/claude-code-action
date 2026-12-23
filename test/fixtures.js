@@ -24,7 +24,14 @@ export const signature = (s) =>
   "sha256=" + createHmac("sha256", secret).update(s).digest("hex");
 export const patch =
   "@@ -1,2 +1,2 @@\n function lookup(rows) {\n-  return rows[0];\n+  return rows[1];";
-export const file = { filename: "app.ts", sha: obj, patch, status: "modified" };
+export const file = {
+  filename: "app.ts",
+  sha: obj,
+  patch,
+  additions: 1,
+  deletions: 1,
+  status: "modified",
+};
 export const finding = {
   path: "app.ts",
   line: 2,

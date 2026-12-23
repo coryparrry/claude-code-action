@@ -33,6 +33,12 @@ export class Ledger {
   }
   async stage(j, tags) {
     await this.storage.transaction(async (tx) => {
+      const queue = (await tx.get("queue")) || [];
+      const active = queue.find((item) => item.id === key(j));
+      if (active) {
+        active.prepared = true;
+        await tx.put("queue", queue);
+      }
       const pending = ((await tx.get("pending")) || []).filter(
         (x) =>
           x.t > Date.now() - 30 * DAY &&
@@ -134,6 +140,7 @@ export class ReviewRoom extends DurableObject {
       result = await runJob(
         task.job,
         {
+          prepared: task.prepared === true,
           stage: ledger.stage.bind(ledger),
           topics: ledger.topics.bind(ledger),
           promote: (j) => ledger.promote(j, client),
@@ -162,13 +169,24 @@ export class ReviewRoom extends DurableObject {
       if (i < 0) return;
       if (result || task.attempt >= 5) {
         queue.splice(i, 1);
-        if (result) {
+        if (result?.needsRedelivery) {
+          console.error("review needs webhook redelivery", {
+            repo: task.job.repo,
+            pr: task.job.number,
+          });
+        } else if (result?.repin) {
+          // Replace the retired job atomically, including when the inbox was full.
+          const job = { ...task.job, base: result.repin };
+          const id = key(job);
+          if (!queue.some((x) => x.id === id))
+            queue.push({ id, job, due: Date.now() + 1000, attempt: 0 });
+        } else if (result && result !== "stale") {
           const done = ((await tx.get("done")) || []).filter(
             (x) => x.t > Date.now() - 30 * DAY,
           );
           done.push({ id: task.id, t: Date.now() });
           await tx.put("done", done.slice(-256));
-        } else
+        } else if (!result)
           console.error("review needs webhook redelivery", {
             repo: task.job.repo,
             pr: task.job.number,
