@@ -1,61 +1,76 @@
 # OpenAI PR Reviewer
 
-One GitHub App that reviews pull requests. It runs on Cloudflare Workers, posts findings beside the changed lines, and remembers what has mattered in that repository's **merged** reviews. No GitHub Action to install in each repo, no agent shell, no code checkout, no writes to branches.
+One purpose: deep, source-based pull request review. A GitHub App on Cloudflare Workers orchestrates OpenAI's official [prebuilt code review agent](https://developers.openai.com/api/docs/guides/agents-api/prebuilt-agents/code-review), then independently verifies candidates, publishes useful native findings, and retains bounded repository knowledge.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/coryparrry/claude-code-action)
 
-> The button targets the repository's default branch. For an unmerged preview, use a published branch containing the Worker as the template source instead.
+The button targets the repository's default branch. For an unmerged preview, select the published branch containing the Worker as the template source. Native Cloudflare projects use the `cf` CLI and `cloudflare.config.ts`.
+
+## What you get
+
+- The managed Codex-harness agent `openai-code-review-v1`, with its built-in instructions, model and read-only GitHub tools. It can navigate the repository, trace callers and inspect tests; it is not restricted to a 30-file diff snippet.
+- Two specialists requested for larger reviews (callers and tests); a separate fresh session adversarially verifies candidate defects and optional learning. No unverified findings are published.
+- A polished walkthrough, grouped changes, optional flow diagram, collapsible risk/scope, and separate inline verified findings on their actual changed lines. A supplementary native PR artifact carries the commit-associated report where GitHub supports it.
+- Durable per-PR deduplication and exact-merged-head repository learning, isolated by installation, repository and target branch.
+- Signed webhooks, a bounded asynchronous queue, scoped credentials, revision checks, spending controls and explicit incomplete-coverage reporting.
+
+[Verification](docs/review-verification.md) · [Presentation](docs/review-presentation.md) · [Memory](docs/repository-memory.md) · [Migration and capability comparison](docs/reviewer-migration.md)
 
 ## Set it up
 
-1. In GitHub **Settings → Developer settings → GitHub Apps**, create a private app. Choose a unique name. Use your project page as its homepage. Set **Webhook URL** to `https://<worker>.<subdomain>.workers.dev/github` (you can correct this after deployment) and generate a strong webhook secret. Choose **Contents: read-only**, **Pull requests: read and write**, **Metadata: read-only** (implicit); subscribe only to **Pull request**. Do not grant Actions, Issues, Checks, administration, or Contents write. The bundled [manifest](github-app-manifest.json) documents these settings; replace its placeholder URL if using a manifest registration flow.
-2. Generate the App's private key. Click **Deploy to Cloudflare** above. Cloudflare recognises the native `cloudflare.config.ts` and runs `cf build`, then `cf deploy --prebuilt`. The button does **not** prompt for secrets on cf projects. Add all four below as encrypted Worker settings in **Settings → Variables and Secrets** (or use `cf workers secrets update`). Until configured, the webhook returns 503 and accepts no work. The config declares the SQLite-backed Durable Object; Workers Builds can automatically deploy later changes from your connected repository.
-3. Verify **GitHub App → Advanced → Recent deliveries** shows a successful ping. Install the app on **selected repositories**, starting with a test repo. Open a non-draft PR with a small, reviewable patch. Expect a single COMMENT review pinned to that commit; check its lines and reviewed-file counts before installing anywhere else.
+1. In GitHub **Settings → Developer settings → GitHub Apps**, create a private app. Choose a unique name and homepage URL; set **Webhook URL** to `https://<worker>.<subdomain>.workers.dev/github` and generate a strong secret. Grant **Contents: read-only**, **Pull requests: read and write**, **Metadata: read-only** (implicit). Subscribe only to **Pull request**. Do not grant Issues, Actions, Checks, administration, or Contents write. The bundled [manifest](github-app-manifest.json) documents these settings; replace its placeholder URL if registering from it.
+2. Generate the GitHub App private key. Click **Deploy to Cloudflare**; the button runs `cf build` then `cf deploy --prebuilt`. It does not prompt for secrets on native cf projects. Add these four values as encrypted Worker settings in **Settings → Variables and Secrets** (or use `cf workers secrets update`). Use a Workers paid plan for large PRs with multiple upstream requests.
+3. Obtain an OpenAI application key for a dedicated API project that has access to the **Agents API** and the prebuilt reviewer. For a restricted key grant `api.agents.read`, `api.agents.write`, `api.responses.write`, `api.vaults.read`, and `api.vaults.write`. See the [Agents quickstart](https://developers.openai.com/api/docs/guides/agents-api/quickstart) and [vault permissions](https://developers.openai.com/api/docs/guides/agents-api/tools/vaults). You do not need to provide an account-wide GitHub PAT or create a permanent shared vault.
+4. Verify a successful GitHub webhook ping and install on **one private test repository** first. Open a small non-draft PR with a controlled defect. Verify it gets one accurate inline review with the expected revision and evidence, optional artifact, and no source changes. Repeat delivery; then merge and confirm that only relevant learning appears in a later review. Repeat with a second test repository before broader rollout.
 
 | Worker secret | Value |
 | --- | --- |
-| `GITHUB_APP_ID` | App ID from the app settings (not the client ID) |
-| `GITHUB_PRIVATE_KEY` | Complete PEM from GitHub; multi-line or literal `\n` newlines |
-| `GITHUB_WEBHOOK_SECRET` | Same high-entropy string as the GitHub webhook secret |
-| `OPENAI_API_KEY` | Project API key with Responses API access |
+| `GITHUB_APP_ID` | App ID, not client ID |
+| `GITHUB_PRIVATE_KEY` | Complete PEM (multiline or literal backslash-n) |
+| `GITHUB_WEBHOOK_SECRET` | Identical to the GitHub webhook secret |
+| `OPENAI_API_KEY` | Restricted project key with Agents and vault access |
 
-`OPENAI_MODEL` defaults to `gpt-5.4`; use a Responses model your project can access that supports strict structured output. Installing the app only grants GitHub access. Active PRs incur separate OpenAI API and Cloudflare usage. Use a dedicated OpenAI project and set spend alerts/limits appropriate to your usage.
+### Review controls
 
-## What the reviewer actually does
+Cloudflare Worker text settings live in [cloudflare.config.ts](cloudflare.config.ts).
 
-- On open, a new commit, reopening, becoming ready, or retargeting, it verifies the GitHub signature over the original bytes and durably queues the PR revision before returning 202. It ignores issue mentions, drafts and unrelated events.
-- It mints a token for **one installed repository**, reads GitHub's immutable base-to-head comparison and up to three small touched-file blobs, then asks OpenAI for structured findings. It never executes PR code or treats PR text as instructions.
-- It checks the changed line, side, and exact source evidence before posting. Proposed findings without a usable anchor are not published; the summary discloses them. Closed, draft and superseded heads are discarded on recheck. If just the target branch has moved, the Worker durably requeues the same head against the new base without waiting for another webhook. GitHub does not provide an atomic “comment only if this is still the head” operation: the review always names and targets the exact SHA examined.
-- It publishes one review with up to eight inline findings plus coverage, not a stream of issue comments. It never approves, requests changes, blocks a merge, or claims tests ran. Same-revision redeliveries reconcile against the app's own GitHub review marker before posting again.
-- **Memory:** a review that flagged a TypeScript correctness issue can give the next relevant review a “TypeScript / correctness” cue, but only after GitHub confirms that the exact PR head merged and the app actually posted the review. Frequency counts are cues, never instructions or proof. Memory contains enumerated language/category tags, PR numbers, commit IDs and timestamps, **not source, model prompts, comments, secrets or free-form model memories**. It is scoped by numeric installation ID **and** repository ID. It considers at most 64 merged reviews within 90 days and 128 pending records within 30 days; at most eight topics enter a request. Closed-unmerged work never teaches the reviewer. Old records stop being used at expiry and are pruned on writes; uninstalling or moving an installation does not copy memory.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `REVIEW_MODE` | `automatic` | Review open/reopen/new commits, ready-for-review and target changes. Set to `label` for explicit stable-diff review only. |
+| `REVIEW_LABEL` | `adversarial-review` | In label mode, applying this label triggers the review. Reapply for a material new revision. GitHub controls who can label. |
+| `REVIEW_BUDGET_CENTS` | `500` | Best-effort session spending limit, in USD cents, including any delegated work. |
+| `VERIFY_BUDGET_CENTS` | `250` | Separate best-effort verifier session limit; skipped if no candidates or learning. |
 
-## Limits and operations
+The published agent chooses its default model; there is **no silent fallback** to a different model or shallow Responses scan. The [session spending control](https://developers.openai.com/api/docs/guides/agents-api/sessions/manage) can lag or be unavailable, so actual usage may exceed the values. Set an enforced key/project limit appropriate to your workload. Cloudflare costs are separate. A 64-job backlog and two active review jobs per repository control local concurrency; configure your project limits for total installations.
 
-Reviews send eligible diff lines and selected changed-file context to OpenAI with `store:false`. This is not a substitute for your OpenAI project's data controls. Common credential files, obvious token patterns, generated dependency files, binary/missing patches and partially returned hunks are omitted. Pattern filtering **cannot guarantee** that source contains no personal or confidential data; only install where external model processing is approved. There is **no fork checkout, shell, model tool access, deployment, or write-capable GitHub token in model input**.
+## Credential and data boundary
 
-Each review takes at most 30 patch files / 100 KB combined / 32 KB per patch plus 18 KB of optional context, and caps the response at 5,000 tokens. GitHub itself limits comparison files. Coverage is displayed as reviewed files out of GitHub's total, so omitted files do not silently become a clean pass. Review is static, bounded, and can miss real defects or misjudge technically valid code.
+A signed event selects the target repository; the Worker validates GitHub's token response. The publisher's short-lived one-repository token permits native review writes. A **different read-only, one-repository token** is attached to a temporary OpenAI vault bound to GitHub's read-only MCP endpoint. No tokens enter model prompts or durable room storage. Neither session overrides the prebuilt tools or instructions, nor uses a sandbox. The app never runs PR code or modifies branches. GitHub's hosted MCP accepts installation tokens (see [GitHub MCP authentication](https://github.com/github/github-mcp-server/blob/main/docs/policies-and-governance.md)); validate permission and credential support during the live smoke.
 
-`GET /health` checks that the Worker routes; it does not check secrets, credits or account permissions. All other public routes except `POST /github` are disabled. GitHub webhook signatures, not IP addresses, authenticate events. Each repository has a 64-job durable backlog, capped retries with backoff, and bounded completed-revision receipts. A full inbox refuses new work rather than accepting and losing it. If GitHub delivery failed, or Cloudflare logs report **review needs webhook redelivery**, fix the cause and redeliver the signed event in the GitHub App's **Advanced** settings. GitHub does not automatically redeliver failed webhooks. A brief publication rate limit retries the same report without another model call. On longer/ambiguous publication failures, the Worker checks for the existing review and otherwise parks the job for **explicit redelivery** rather than automatically buying another analysis. It does not persist review prose; a manual redelivery can incur another model call. A stale revision will be ignored. No review is posted on an unavailable model, missing token, or unverified model response.
+The hosted agent reads repository source and tool outputs through GitHub MCP, so do not install on a repository unless processing that source with OpenAI is approved. The Worker filters obvious credentials, unsafe model prose and sensitive findings before publication and long-term memory. The built-in agent has read access across its allowed repository, not just the diff; this is **not** a guarantee that it never reads sensitive files, nor a data-retention guarantee from OpenAI. Sessions request expiry and deletion; only sanitized memory notes, scoped IDs and status are retained durably by the Worker. Review comments/artifacts stay on GitHub. Use a dedicated project whose retention and access controls meet your requirements.
+
+## Reliability, limits, and operations
+
+The request is acknowledged only after enqueue. Polls use stored IDs and do not create replacement paid sessions after uncertain creation or failed output. Metadata recovers an accepted create whose response was lost. Both initial and final PR identity are checked; a changed target tip re-pins the review, while stale/draft/closed heads are discarded. GitHub cannot atomically reject a review solely because another head arrived during the POST: every review is pinned to the SHA it actually examined.
+
+A normal review requests up to 45 minutes from its first start, less than the reader token's one-hour lifetime. The job stops and requests cleanup at the next alarm after expiry; expiry of the hosted session is separately configured. GitHub's file listing is limited to 3,000 files. Agent search is not restricted to an arbitrary first-30-file cut-off. The verifier admits at most 30 distinct valid inline findings; budget exhaustion, missing/truncated patches, unavailable tool results and unverified source suppress claims. Scope reports actual file counts, recorded reads and unread paths.
+
+`GET /health` verifies the Worker route only. `POST /github` rejects unsigned or unconfigured events; unrelated public routes are disabled. Inspect Cloudflare logs for bounded status metadata. If a review requires webhook redelivery, first correct the upstream cause and check for an existing review. In GitHub App **Advanced → Recent deliveries**, explicitly redeliver the event (or reapply the configured review label). An explicit redelivery may incur a new analysis. Do not retry blindly when an ambiguous paid create has not been reconciled: check the OpenAI project's sessions by request metadata and clean abandoned resources. Retried cleanup never starts new reviews. If a service remains unavailable, the room retains resource IDs for cleanup; the reader token expires independently.
+
+The native PR Artifacts API is a public preview; a permission or availability failure does not prevent the native COMMENT review. No automatic approval, request-changes, check-run pass, merge, or unrelated actions.
 
 ## Local development
 
-Node 24 LTS and npm:
+Node 24 LTS; use native cf:
 
 ```sh
 npm ci
-npm test           # builds using cf, then tests that production bundle
-npm run deploy:check # cf deploy --prebuilt --dry-run; no upload
-npm run dev        # local simulator
+npm test             # cf build plus offline contract and real runtime tests
+npm run format:check
+npm run deploy:check # cf deploy --prebuilt --dry-run, no upload
+npm run dev          # local simulator
 ```
 
-The tests sign fixture webhooks, boot the real Worker and Durable Object locally, and fake **both** upstream APIs. They need no credentials or deployed resources. For an optional operator-managed live smoke, install on a private test repo and exercise a new commit, duplicate redelivery, and merge. Verify an eligible later PR's review and logs; do not treat the mocked test as account qualification.
+Offline tests exercise actual serialized API requests and the deployed Worker bundle with simulated upstreams. They require no secrets. Live account/model access, MCP bearer authentication, exact hosted tool-result formats, actual review quality and billing still need the operator-managed smoke test above.
 
-### Why Responses, not an agent runner?
-
-The [hosted OpenAI code-review agent](https://developers.openai.com/api/docs/guides/agents-api/prebuilt-agents/code-review) uses a session and credential vault to read GitHub through a hosted tool. This app already has one-repo, short-lived installation credentials and needs predictable coverage and validated inline output. Direct [structured Responses](https://developers.openai.com/api/docs/guides/structured-outputs) keep the credentials in the Worker, leave GitHub writes deterministic, and need no extra vault, shell, MCP server, or general-purpose agent runtime. Hosting uses the [official cf CLI](https://developers.cloudflare.com/cf/projects/) and its Vite builder; [button setup](https://developers.cloudflare.com/workers/platform/deploy-buttons/) and app-secret configuration are separate steps. A project API key is never required in CI.
-
-### Replacing the old Action
-
-This is a deliberate breaking change. Remove legacy review, memory and mention workflows from consuming repos when switching; running both can post duplicate reviews and incur extra cost. Previously pinned Action SHAs remain in Git history. Previous Action memory branches are neither read nor rewritten. Do not copy their contents or old credentials into the new app.
-
-Derived from the MIT-licensed Anthropic Claude Code Action. The [original MIT license and attribution](LICENSE) are preserved.
+The MIT license and Anthropic attribution are preserved. This is an independent adaptation, not an official OpenAI or Anthropic release.

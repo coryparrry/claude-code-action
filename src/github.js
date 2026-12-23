@@ -38,12 +38,12 @@ export async function remoteJSON(
   }
   if (response.status === 204) return null;
   const bytes = await readBounded(response, cap);
-  return JSON.parse(bytes.toString());
+  return bytes.length ? JSON.parse(bytes.toString()) : null;
 }
 const headers = (token) => ({
   accept: "application/vnd.github+json",
   "user-agent": "cloudflare-openai-pr-reviewer",
-  "x-github-api-version": "2022-11-28",
+  "x-github-api-version": "2026-03-10",
   authorization: "Bearer " + token,
   "content-type": "application/json",
 });
@@ -74,35 +74,121 @@ export async function github(env, j, fetcher = fetch) {
   const app = await call("/app", jwt);
   if (String(app.id) !== String(env.GITHUB_APP_ID) || !app.slug)
     throw new Error("unexpected GitHub App");
-  const { token } = await call(
-    "/app/installations/" + j.installation + "/access_tokens",
-    jwt,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        repository_ids: [j.repo],
-        permissions: { contents: "read", pull_requests: "write" },
-      }),
-    },
-  );
-  if (!token) throw new Error("installation authentication incomplete");
+  async function mint(pullRequests) {
+    const result = await call(
+      "/app/installations/" + j.installation + "/access_tokens",
+      jwt,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          repository_ids: [j.repo],
+          permissions: { contents: "read", pull_requests: pullRequests },
+        }),
+      },
+    );
+    if (
+      typeof result.token !== "string" ||
+      result.permissions?.contents !== "read" ||
+      result.permissions?.pull_requests !== pullRequests ||
+      !Array.isArray(result.repositories) ||
+      result.repositories.length !== 1 ||
+      result.repositories[0].id !== j.repo ||
+      Object.entries(result.permissions).some(
+        ([k, v]) =>
+          !["contents", "pull_requests", "metadata"].includes(k) &&
+          v !== "none",
+      )
+    )
+      throw new Error("installation token scope not verified");
+    if (
+      pullRequests === "read" &&
+      !(Date.parse(result.expires_at) > Date.now() + 50 * 60_000)
+    )
+      throw new Error("short-lived reader has insufficient lifetime");
+    return result.token;
+  }
+  const token = await mint("write");
   const prefix =
     "/repos/" + encodeURIComponent(j.owner) + "/" + encodeURIComponent(j.name);
   const repo = (path, opts, cap) => call(prefix + path, token, opts, cap);
   const pr = "/pulls/" + j.number;
   return {
     pr: () => repo(pr),
+    prNumber: (number) => repo("/pulls/" + number),
+    readToken: () => mint("read"),
+    async files(total, patchPaths = new Set()) {
+      const files = [];
+      // GitHub documents a maximum of 3,000 files from this endpoint. This
+      // inventory is for verification/publication, not a limit on agent search.
+      for (let page = 1; page <= 30 && files.length < total; page++) {
+        const batch = await repo(
+          pr + "/files?per_page=100&page=" + page,
+          {},
+          12_000_000,
+        );
+        if (!Array.isArray(batch)) throw new Error("invalid file inventory");
+        files.push(
+          ...batch.map((f) =>
+            patchPaths.has(f.filename)
+              ? f
+              : {
+                  filename: f.filename,
+                  previous_filename: f.previous_filename,
+                  status: f.status,
+                },
+          ),
+        );
+        if (batch.length < 100) break;
+      }
+      return files;
+    },
+    source: (path, sha) =>
+      repo(
+        "/contents/" +
+          path.split("/").map(encodeURIComponent).join("/") +
+          "?ref=" +
+          sha,
+        {},
+        2_000_000,
+      ),
+    async remembered() {
+      const found = new Map();
+      for (let page = 1; page <= 30; page++) {
+        const comments = await repo(
+          pr + "/comments?per_page=100&page=" + page,
+          {},
+          5_000_000,
+        );
+        if (!Array.isArray(comments))
+          throw new Error("invalid PR finding history");
+        for (const c of comments) {
+          if (c.user?.login !== app.slug + "[bot]" || c.user?.type !== "Bot")
+            continue;
+          const m =
+            /<!-- (?:openai-pr-review|codex-action):finding:([0-9a-f]{12}) -->\s*$/.exec(
+              c.body || "",
+            );
+          if (m)
+            found.set(m[1], {
+              id: m[1],
+              path: c.path,
+              body: c.body.split("<details>", 1)[0].slice(0, 1300),
+            });
+        }
+        if (comments.length < 100) return [...found.values()];
+      }
+      throw new Error("incomplete finding history");
+    },
     diff: () =>
       repo(
         "/compare/" + j.base + "..." + j.head + "?per_page=1",
         {},
         12_000_000,
       ),
-    blob: (sha) => repo("/git/blobs/" + sha, {}, 48_000),
-    async prior(marker) {
+    async prior(marker, target = j) {
       for (let page = 1; page <= 10; page++) {
         const result = await repo(
-          pr + "/reviews?per_page=100&page=" + page,
+          "/pulls/" + target.number + "/reviews?per_page=100&page=" + page,
           {},
           5_000_000,
         );
@@ -113,7 +199,7 @@ export async function github(env, j, fetcher = fetch) {
             (r) =>
               r.user?.login === app.slug + "[bot]" &&
               r.user?.type === "Bot" &&
-              r.commit_id === j.head &&
+              r.commit_id === target.head &&
               (r.body || "").endsWith(marker),
           )
         )
@@ -122,6 +208,11 @@ export async function github(env, j, fetcher = fetch) {
       }
       throw new Error("review history exceeds reconciliation budget");
     },
+    artifact: (name, body) =>
+      repo(pr + "/artifacts/" + encodeURIComponent(name), {
+        method: "PUT",
+        body: JSON.stringify({ type: "generic", body, commit_oid: j.head }),
+      }),
     post: (body) =>
       repo(pr + "/reviews", { method: "POST", body: JSON.stringify(body) }),
   };

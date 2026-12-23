@@ -10,21 +10,22 @@ import {
   event,
   head,
   base,
-  obj,
   secret,
   signature,
   file,
-  output,
+  fakeAgents,
+  mergeBase,
+  blob,
 } from "./fixtures.js";
 
 test(
   "real Worker: signed webhook → durable alarm → review; merge memory survives restart and stays isolated",
-  { timeout: 100_000 },
+  { timeout: 150_000 },
   async (t) => {
     const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const roomState = await mkdtemp(join(tmpdir(), "pr-review-room-"));
     const prs = new Map(),
-      mem = [],
+      artifacts = [],
       reviews = new Map(),
       calls = [];
     function put(n, r = 18, i = 25) {
@@ -60,24 +61,21 @@ test(
       assert.equal(config.env[k].type, "secret");
       config.env[k] = { type: "text", value: v };
     }
-    let failOnce = false,
-      gate = null;
+    let gate = null,
+      delayedPR = null;
+    const agentOptions = {
+      turnStatus: (row) =>
+        row.j.number === delayedPR ? "in_progress" : "completed",
+    };
+    const agent = fakeAgents(agentOptions);
+    const memories = () =>
+      agent.prompts
+        .filter((row) => row.phase === "reviewer")
+        .map((r) => r.input.historicalReviewTopics);
     const handler = async (req) => {
       const u = new URL(req.url);
       calls.push(req.method + " " + u.pathname);
-      if (u.host === "api.openai.com") {
-        if (failOnce) {
-          failOnce = false;
-          return new Response(null, {
-            status: 429,
-            headers: { "retry-after": "1" },
-          });
-        }
-        const payload = await req.json();
-        assert.equal(payload.store, false);
-        mem.push(JSON.parse(payload.input).historicalReviewTopics);
-        return Response.json(output());
-      }
+      if (u.host === "api.openai.com") return agent.handle(req);
       assert.equal(u.host, "api.github.com");
       if (u.pathname === "/app" || u.pathname.endsWith("/access_tokens")) {
         const jwt = req.headers.get("authorization").slice(7).split(".");
@@ -94,11 +92,17 @@ test(
           return Response.json({ id: 31, slug: "test-review" });
         const b = await req.json();
         assert.equal(b.repository_ids.length, 1);
-        assert.deepEqual(b.permissions, {
-          contents: "read",
-          pull_requests: "write",
+        assert.equal(b.permissions.contents, "read");
+        assert.ok(["read", "write"].includes(b.permissions.pull_requests));
+        return Response.json({
+          token:
+            b.permissions.pull_requests === "read"
+              ? "reader-fixture-" + b.repository_ids[0]
+              : "fake-install",
+          permissions: { ...b.permissions, metadata: "read" },
+          repositories: [{ id: b.repository_ids[0] }],
+          expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
         });
-        return Response.json({ token: "fake-install" });
       }
       assert.equal(req.headers.get("authorization"), "Bearer fake-install");
       const parts = u.pathname.split("/"),
@@ -109,16 +113,25 @@ test(
         assert.ok(
           [base, "c".repeat(40)].some((b) => parts[5] === b + "..." + head),
         );
-        return Response.json({ files: [file] });
-      }
-      if (parts[4] === "git") {
-        const content = "function lookup(rows) {\n  return rows[1];\n";
         return Response.json({
-          sha: obj,
-          encoding: "base64",
-          size: Buffer.byteLength(content),
-          content: Buffer.from(content).toString("base64"),
+          merge_base_commit: { sha: mergeBase },
+          files: [file],
         });
+      }
+      if (parts[4] === "contents")
+        return Response.json(
+          blob(parts.slice(5).join("/"), u.searchParams.get("ref")),
+        );
+      if (parts[6] === "files") return Response.json([file]);
+      if (parts[6] === "comments") return Response.json([]);
+      if (parts[6] === "artifacts") {
+        assert.equal(req.method, "PUT");
+        const b = await req.json();
+        assert.equal(b.commit_oid, head);
+        assert.equal(b.type, "generic");
+        assert.match(b.body, /Confirmed findings/);
+        artifacts.push(k);
+        return Response.json({ id: 1, number: 1 });
       }
       if (parts[4] === "pulls" && parts.length === 6) {
         const priorSnapshot = structuredClone(prs.get(k));
@@ -169,7 +182,7 @@ test(
       ).status;
     }
     async function waitFor(fn) {
-      for (let n = 0; n < 180; n++) {
+      for (let n = 0; n < 450; n++) {
         if (fn()) return;
         await sleep(130);
       }
@@ -180,11 +193,11 @@ test(
     assert.equal(await send(e), 202);
     await waitFor(() => reviews.has("18:7"));
     assert.equal(reviews.get("18:7").length, 1);
-    assert.deepEqual(mem, [[]]);
+    assert.deepEqual(memories(), [{ topics: [], facts: [] }]);
     const e2 = put(8);
     assert.equal(await send(e2), 202);
     await waitFor(() => reviews.has("18:8"));
-    assert.deepEqual(mem.at(-1), []);
+    assert.deepEqual(memories().at(-1), { topics: [], facts: [] });
     e.action = "closed";
     e.pull_request.state = "closed";
     e.pull_request.merged = true;
@@ -195,9 +208,16 @@ test(
     const e3 = put(9);
     assert.equal(await send(e3), 202);
     await waitFor(() => reviews.has("18:9"));
-    assert.deepEqual(mem.at(-1), [
-      { topic: "ts/correctness", mergedReviews: 1 },
-    ]);
+    assert.deepEqual(memories().at(-1), {
+      topics: [{ topic: "ts/correctness", mergedReviews: 1 }],
+      facts: [
+        {
+          path: "app.ts",
+          note: "Single-row callers rely on the first-row lookup contract.",
+          sourcePr: 7,
+        },
+      ],
+    });
     await mf.dispose();
     mf = new Miniflare(options);
     assert.equal(await send(e2), 202);
@@ -205,24 +225,24 @@ test(
     assert.equal(await send(e4), 202);
     await waitFor(() => reviews.has("18:10"));
     assert.equal(reviews.get("18:8").length, 1);
-    assert.equal(mem.at(-1)[0].mergedReviews, 1);
+    assert.equal(memories().at(-1).topics[0].mergedReviews, 1);
     const e5 = put(1, 19);
     assert.equal(await send(e5), 202);
     await waitFor(() => reviews.has("19:1"));
-    assert.deepEqual(mem.at(-1), []);
+    assert.deepEqual(memories().at(-1), { topics: [], facts: [] });
     const isolated = put(11, 18, 26);
     assert.equal(await send(isolated), 202);
     await waitFor(() => reviews.has("18:11"));
-    assert.deepEqual(mem.at(-1), []); // same repo id, different installation
+    assert.deepEqual(memories().at(-1), { topics: [], facts: [] }); // same repo id, different installation
     const staleBase = put(12),
       old = structuredClone(staleBase);
     staleBase.pull_request.base.sha = "c".repeat(40);
-    failOnce = true;
+    agentOptions.rateLimitOnce = true;
     assert.equal(await send(old), 202);
     await waitFor(() => reviews.has("18:12"));
     assert.equal(reviews.get("18:12").length, 1);
     assert.ok(reviews.get("18:12")[0].body.includes("c".repeat(40)));
-    assert.equal(failOnce, false);
+    assert.equal(agentOptions.rateLimitOnce, false);
     for (const [n, transition] of [
       [14, "ready_for_review"],
       [16, "reopened"],
@@ -272,5 +292,31 @@ test(
       await waitFor(() => reviews.has("18:" + n));
       assert.equal(reviews.get("18:" + n).length, 1);
     }
+
+    const branch = put(22);
+    branch.pull_request.base.ref = "other";
+    assert.equal(await send(branch), 202);
+    await waitFor(() => reviews.has("18:22"));
+    assert.deepEqual(memories().at(-1), { topics: [], facts: [] });
+
+    delayedPR = 23;
+    const delayed = put(23);
+    assert.equal(await send(delayed), 202);
+    await waitFor(() => agent.prompts.some((r) => r.j.number === 23));
+    const oldSession = agent.prompts.find((r) => r.j.number === 23).id;
+    await waitFor(() => calls.some((c) => c.includes(oldSession + "/turns")));
+    await mf.dispose();
+    mf = new Miniflare(options);
+    delayedPR = null;
+    assert.equal(await send(delayed), 202);
+    await waitFor(() => reviews.has("18:23"));
+    assert.equal(
+      agent.prompts.filter((r) => r.j.number === 23 && r.phase === "reviewer")
+        .length,
+      1,
+    );
+    assert.equal(reviews.get("18:23").length, 1);
+    await waitFor(() => agent.sessions.size === 0 && agent.vaults.size === 0);
+    assert.ok(artifacts.includes("18:23"));
   },
 );

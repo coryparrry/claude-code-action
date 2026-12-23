@@ -1,0 +1,240 @@
+// Keep the repository's original review icons, hierarchical summary, and
+// expandable evidence. All markup/diagram structure is renderer-owned.
+import { safeProse, sensitive, validPath } from "./review.js";
+const ASSETS =
+  "https://raw.githubusercontent.com/coryparrry/claude-code-action/be563a0141be67d40aec19516bee27619995d250/assets/review";
+const esc = (s) =>
+  s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const pic = (name, width = 20, alt = "") =>
+  '<picture><source media="(prefers-color-scheme: dark)" srcset="' +
+  ASSETS +
+  "/" +
+  name +
+  '-dark.svg"><img src="' +
+  ASSETS +
+  "/" +
+  name +
+  '-light.svg" alt="' +
+  alt +
+  '" width="' +
+  width +
+  '" height="' +
+  (width === 20 ? 20 : 22) +
+  '" align="absmiddle"></picture>';
+const heading = (icon, title) => "<h3>" + pic(icon) + " " + title + "</h3>";
+const details = (title, body) =>
+  "<details>\n<summary>" + title + "</summary>\n\n" + body + "\n\n</details>";
+const pathText = (p) =>
+  validPath(p) && !sensitive(p) ? "<code>" + esc(p) + "</code>" : null;
+const plain = (s, max) => safeProse(s, max) || "";
+
+function changes(groups, inventory) {
+  const rows = [];
+  for (const g of groups.slice(0, 8)) {
+    const area = plain(g?.area, 120),
+      desc = plain(g?.description, 1000);
+    if (!area || !desc || !Array.isArray(g.files)) continue;
+    const paths = [...new Set(g.files)]
+      .filter((p) => inventory.has(p))
+      .map(pathText)
+      .filter(Boolean);
+    if (!paths.length) continue;
+    rows.push(
+      "- **" +
+        area +
+        ":** " +
+        desc +
+        "\n  <sub>" +
+        paths.slice(0, 3).join(" · ") +
+        "</sub>" +
+        (paths.length > 3
+          ? "\n" +
+            details(
+              String(paths.length - 3) + " more files",
+              paths.slice(3).join("<br>"),
+            )
+          : ""),
+    );
+  }
+  return rows.join("\n");
+}
+function flow(steps) {
+  if (!Array.isArray(steps) || steps.length < 2 || steps.length > 8) return "";
+  const labels = steps.map((s) =>
+    typeof s === "string" && s.length <= 100
+      ? s.replace(/[^\p{L}\p{N} /_.:()-]/gu, "").trim()
+      : "",
+  );
+  if (!labels.every(Boolean)) return "";
+  return (
+    heading("flow", "Flow diagram") +
+    "\n\n```mermaid\nflowchart LR\n" +
+    labels.map((s, i) => " N" + i + '["' + s + '"]').join("\n") +
+    "\n" +
+    labels
+      .slice(1)
+      .map((_, i) => " N" + i + " --> N" + (i + 1))
+      .join("\n") +
+    "\n```"
+  );
+}
+export function coverage(draft, receipt, scope) {
+  const reviewed = new Set(
+    draft.report.reviewed_paths.filter((p) => scope.inventory.has(p)),
+  );
+  const omissions = new Map();
+  for (const row of draft.report.unread_paths) {
+    if (row && scope.inventory.has(row.path)) {
+      reviewed.delete(row.path);
+      omissions.set(
+        row.path,
+        plain(row.reason, 500) || "Agent reported unread.",
+      );
+    }
+  }
+  for (const path of scope.inventory.keys()) {
+    if (!reviewed.has(path) && !omissions.has(path))
+      omissions.set(path, "Not confirmed in the agent report.");
+  }
+  // Distinguish reported coverage from mechanically observed tool reads.
+  const pinned = [...reviewed].filter((p) =>
+    [...receipt.reads.values()].some((r) => r.path === p),
+  ).length;
+  return {
+    reviewed: reviewed.size,
+    pinned,
+    gaps: Math.max(0, scope.total - reviewed.size),
+    unknown: Math.max(0, scope.total - scope.inventory.size),
+    omissions,
+    partial:
+      draft.report.status !== "complete" ||
+      reviewed.size !== scope.total ||
+      scope.inventory.size !== scope.total ||
+      !receipt.patchRead,
+  };
+}
+export function renderReview(j, draft, receipt, scope, result, marker) {
+  const c = coverage(draft, receipt, scope);
+  const count = result.comments.length;
+  const outcome = count
+    ? count +
+      " independently confirmed new defect" +
+      (count === 1 ? "" : "s") +
+      "."
+    : c.partial || result.withheld
+      ? "No publishable new findings; review has limitations."
+      : "No independently confirmed new defects found.";
+  const countText =
+    "Agent reported inspecting **" +
+    c.reviewed +
+    " of " +
+    scope.total +
+    "** changed files; " +
+    c.pinned +
+    " have recorded immutable file reads. " +
+    "GitHub diff read: " +
+    (receipt.patchRead ? "recorded." : "not established.") +
+    " This is static inspection, not proof of complete coverage or a passing CI run.";
+  const gaps =
+    c.gaps || c.partial || c.unknown
+      ? "\n\n**Incomplete coverage.** " +
+        c.gaps +
+        " changed path(s) not reported reviewed; " +
+        c.unknown +
+        " unavailable in GitHub's file inventory. "
+      : "\n\nNo omissions reported by the reviewing agent.";
+  const omissions = [...c.omissions]
+    .slice(0, 50)
+    .map(([p, r]) => {
+      const name = pathText(p);
+      return name ? "- " + name + ": " + r : "- Sensitive path omitted.";
+    })
+    .join("\n");
+  const audit =
+    countText +
+    gaps +
+    (omissions ? "\n\n" + omissions : "") +
+    (c.omissions.size > 50
+      ? "\n\n" + (c.omissions.size - 50) + " additional omitted paths."
+      : "") +
+    "\n\nCandidate disposition: " +
+    count +
+    " confirmed, " +
+    result.withheld +
+    " withheld, " +
+    result.repeated +
+    " previously reported. " +
+    (draft.findings.length || draft.learning
+      ? "A fresh verifier session checked the draft; "
+      : "No independent finding verification was necessary; ") +
+    "no tests or code executed.";
+  const risk = result.risk.level;
+  const body = [
+    heading("walkthrough", "Walkthrough") +
+      "\n\n" +
+      plain(draft.report.walkthrough, 1200) +
+      "\n\n**Review outcome:** " +
+      outcome,
+    heading("changes", "Changes") +
+      "\n\n" +
+      (changes(draft.report.changes, scope.inventory) ||
+        "No verified change groups available."),
+    flow(draft.report.flow),
+    details(
+      "Inspection risk · " + risk,
+      plain(result.risk.explanation, 1000) +
+        "\n\nThis is not a merge approval.",
+    ),
+    details(pic("scope") + " Review scope & verification", audit),
+    "<sub>Reviewed head: <code>" +
+      j.head +
+      "</code> · merge base: <code>" +
+      j.mergeBase +
+      "</code></sub>",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  // GitHub review bodies have a finite size; omit detail rather than sending
+  // malformed markup or silently omitting candidates.
+  const reviewBody =
+    Buffer.byteLength(body) > 55_000
+      ? heading("walkthrough", "Walkthrough") +
+        "\n\n" +
+        outcome +
+        "\n\n" +
+        countText +
+        "\n\nSee the inline findings; full overview exceeded GitHub's body limit."
+      : body;
+  const artifact =
+    reviewBody +
+    "\n\n## Confirmed findings\n\n" +
+    (result.comments.length
+      ? result.comments
+          .map(
+            (c) =>
+              "### " +
+              pathText(c.path) +
+              " · " +
+              c.side +
+              " " +
+              c.line +
+              "\n\n" +
+              c.body,
+          )
+          .join("\n\n")
+      : "No new publishable finding. See scope and verification above.");
+  return {
+    review: {
+      commit_id: j.head,
+      event: "COMMENT",
+      body: reviewBody + "\n\n" + marker,
+      comments: result.comments,
+    },
+    artifact: Buffer.byteLength(artifact) <= 180_000 ? artifact : reviewBody,
+    coverage: c,
+  };
+}

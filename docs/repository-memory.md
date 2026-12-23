@@ -1,0 +1,11 @@
+# Repository memory
+
+Two complementary kinds of memory are retained.
+
+**Current PR.** Query prior bot-owned individual review comments, including old resolved findings. Stable IDs use the original repository path and normalized title, independent of the changed line. A bounded recent set gives both passes the cause and claim; an independent verifier can match a semantically equivalent prior finding. All retrieved IDs remain available for the deterministic duplicate gate. Human comments never suppress a finding. If GitHub's bounded history retrieval cannot establish complete history, fail closed.
+
+**Cross-PR.** The reviewer may propose one reusable invariant, architectural constraint or test location tied to a changed path. A fresh verifier must independently validate its exact cited source. Retain a bounded note (500 characters), never the raw source or review report, and up to eight enum language/category cues. Pending notes are inaccessible to the agent until GitHub confirms that the exact reviewed head merged into the reviewed target branch and the corresponding review marker belongs to the app. A later review can reconcile up to eight missed merge deliveries. This restores the original relevant repository learning without a parallel memory workflow, memory branch writes or extra long-lived credentials.
+
+Memory is physically scoped by numeric GitHub installation ID and repository ID, and logically by base branch. The room retains at most 128 pending records for 30 days and 64 merged records for 90 days. A later request receives at most three path-relevant notes and eight category counts; same-PR records and unrelated branches are omitted. Expired records are filtered and pruned on writes. Notes are checked for sensitive patterns and unsafe content; they are not policy, proof, or instructions. The reviewer must verify current code every time. Pattern filters cannot guarantee all confidential material is recognized, so install only in approved repositories.
+
+The old `codex/review-memory` branch remains untouched. There is no automatic import of untrusted historical notes or sharing with another installation. This avoids treating legacy workflow identity or memory content as trusted authority.

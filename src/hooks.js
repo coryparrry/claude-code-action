@@ -37,7 +37,7 @@ export function authentic(raw, signature, key) {
     Buffer.from(signature.slice(7), "hex"),
   );
 }
-export function workItem(p) {
+export function workItem(p, mode = "automatic", label = "adversarial-review") {
   if (
     ![
       "opened",
@@ -46,10 +46,15 @@ export function workItem(p) {
       "ready_for_review",
       "edited",
       "closed",
+      "labeled",
     ].includes(p?.action)
   )
     return null;
   if (p.action === "edited" && !p.changes?.base) return null;
+  if (p.action === "labeled" && (mode !== "label" || p.label?.name !== label))
+    return null;
+  if (mode === "label" && p.action !== "closed" && p.action !== "labeled")
+    return null;
   const pr = p.pull_request,
     repo = p.repository,
     installation = p.installation?.id;
@@ -64,7 +69,11 @@ export function workItem(p) {
     !part.test(repo.owner?.login || "") ||
     [repo.name, repo.owner.login].some((x) => x === "." || x === "..") ||
     !sha.test(pr.head?.sha || "") ||
-    !sha.test(pr.base?.sha || "")
+    !sha.test(pr.base?.sha || "") ||
+    typeof pr.base?.ref !== "string" ||
+    !pr.base.ref ||
+    pr.base.ref.length > 250 ||
+    /[\x00-\x1f\x7f]/.test(pr.base.ref)
   )
     throw new TypeError("invalid PR event");
   const kind = p.action === "closed" ? "merge" : "review";
@@ -78,6 +87,7 @@ export function workItem(p) {
     name: repo.name,
     number: p.number,
     base: pr.base.sha.toLowerCase(),
+    baseRef: pr.base.ref,
     head: pr.head.sha.toLowerCase(),
   };
 }
@@ -114,7 +124,11 @@ export async function webhook(request, env) {
   if (event !== "pull_request") return new Response(null, { status: 204 });
   let job;
   try {
-    job = workItem(JSON.parse(raw.toString()));
+    job = workItem(
+      JSON.parse(raw.toString()),
+      env.REVIEW_MODE || "automatic",
+      env.REVIEW_LABEL || "adversarial-review",
+    );
   } catch {
     return new Response(null, { status: 400 });
   }
