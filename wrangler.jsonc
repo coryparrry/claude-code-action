@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "openai-pr-reviewer",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {"OPENAI_MODEL":"gpt-5.4"},
+  "durable_objects": {"bindings": [{"name":"REVIEWS","class_name":"ReviewRoom"}]},
+  "migrations": [{"tag":"v1","new_sqlite_classes":["ReviewRoom"]}]
+}
