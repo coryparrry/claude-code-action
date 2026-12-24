@@ -9,6 +9,7 @@ import {
 } from "../src/review.js";
 import { runJob } from "../src/job.js";
 import { githubReceipt } from "../src/agents.js";
+import { renderReview } from "../src/presentation.js";
 import {
   event,
   head,
@@ -103,7 +104,7 @@ test("anchor validation rejects clipped and missing hunks", () => {
   assert.equal(anchorMap("@@ -3,2 +3,2 @@\n-a\n+b"), null);
   assert.equal(anchorMap("@@ -0,0 +1 @@\n+new").get("RIGHT:1"), "new");
 });
-test("two real API-shaped sessions use repository reader, independent receipts, grouped presentation and artifact", async () => {
+test("two real API-shaped sessions publish concise verified findings and a full artifact", async () => {
   const fake = fakeAgents(),
     store = savedStore(),
     posted = [],
@@ -119,7 +120,11 @@ test("two real API-shaped sessions use repository reader, independent receipts, 
   assert.equal(fake.prompts[1].phase, "verifier");
   assert.ok(fake.prompts[1].input.candidates.length);
   assert.equal(posted.length, 1);
-  assert.match(posted[0].body, /Walkthrough/);
+  assert.match(posted[0].body, /\*\*PR review · `/);
+  assert.match(posted[0].body, /\*\*First match is skipped\.\*\*/);
+  assert.match(posted[0].body, /<code>app\.ts:2<\/code>/);
+  assert.match(posted[0].body, /Read the first result/);
+  assert.doesNotMatch(posted[0].body, /<h3>|```mermaid|Lookup now selects/);
   assert.match(posted[0].body, /reported inspecting \*\*1 of 1\*\*/);
   assert.equal(posted[0].comments[0].line, 2);
   assert.equal(posted[0].commit_id, head);
@@ -127,6 +132,9 @@ test("two real API-shaped sessions use repository reader, independent receipts, 
   assert.match(posted[0].comments[0].body, /Counterevidence checked/);
   assert.match(posted[0].comments[0].body, /openai-pr-review:finding:/);
   assert.equal(artifacts.length, 1);
+  assert.match(artifacts[0][1], /Walkthrough/);
+  assert.match(artifacts[0][1], /```mermaid/);
+  assert.match(artifacts[0][1], /Counterevidence checked/);
   assert.deepEqual(store.memory[0].slice(1), [
     ["ts/correctness"],
     {
@@ -138,6 +146,65 @@ test("two real API-shaped sessions use repository reader, independent receipts, 
   assert.equal(fake.sessions.size, 0);
   assert.ok(!JSON.stringify(store.state).includes("reader-fixture"));
   assert.ok(!JSON.stringify(store.state).includes(finding.body));
+});
+test("native summary prioritizes five confirmed findings without discarding long evidence or other inline comments", () => {
+  const files = Array.from({ length: 7 }, (_, i) => ({
+    ...file,
+    filename: "src/file" + i + ".ts",
+  }));
+  const scope = collect(files, files.length);
+  const j = { ...pinned, total: files.length };
+  const report = draftReport(j, [], {
+    reviewed_paths: files.map((f) => f.filename),
+    learning: null,
+  });
+  const summaries = files.map((f, i) => ({
+    path: f.filename,
+    line: 2,
+    side: i === 6 ? "LEFT" : "RIGHT",
+    severity: i >= 5 ? "high" : "medium",
+    title: "Finding " + i,
+    body: i === 5 ? "Long evidence ".repeat(80) : "Explain impact and fix.",
+  }));
+  const comments = summaries.map((f) => ({
+    path: f.path,
+    side: f.side,
+    line: f.line,
+    body: f.body,
+  }));
+  const rendered = renderReview(
+    j,
+    { report, findings: [], learning: null },
+    {
+      reads: new Map(files.map((f) => [head + ":" + f.filename, true])),
+      patchRead: true,
+    },
+    scope,
+    {
+      comments,
+      summaries,
+      withheld: 0,
+      repeated: 0,
+      risk: report.risk,
+    },
+    "<!-- review marker -->",
+  );
+  assert.match(rendered.review.body, /\*\*Finding 5\.\*\*/);
+  assert.match(
+    rendered.review.body,
+    /src\/file6\.ts:2<\/code> \(removed line\)/,
+  );
+  assert.ok(
+    rendered.review.body.indexOf("Finding 5") <
+      rendered.review.body.indexOf("Finding 0"),
+  );
+  assert.match(rendered.review.body, /2 more confirmed findings/);
+  assert.match(rendered.review.body, /full impact and correction/);
+  assert.doesNotMatch(rendered.review.body, /Long evidence|Finding 4/);
+  assert.equal(rendered.review.comments.length, 7);
+  assert.match(rendered.artifact, /Long evidence/);
+  assert.match(rendered.artifact, /src\/file4\.ts/);
+  assert.match(rendered.review.body, /<!-- review marker -->/);
 });
 test("a 45-file PR is not limited to 30 files and uses separate caller/test subagents", async () => {
   const files = Array.from({ length: 45 }, (_, i) => ({

@@ -1,5 +1,5 @@
-// Keep the repository's original review icons, hierarchical summary, and
-// expandable evidence. All markup/diagram structure is renderer-owned.
+// Public comments are finding-led; the full artifact retains the original
+// artwork, hierarchy and expandable evidence. Markup is renderer-owned.
 import { safeProse, sensitive, validPath } from "./review.js";
 const ASSETS =
   "https://raw.githubusercontent.com/coryparrry/claude-code-action/be563a0141be67d40aec19516bee27619995d250/assets/review";
@@ -225,17 +225,98 @@ export function renderReview(j, draft, receipt, scope, result, marker) {
   ]
     .filter(Boolean)
     .join("\n\n");
-  // GitHub review bodies have a finite size; omit detail rather than sending
-  // malformed markup or silently omitting candidates.
-  const reviewBody =
-    Buffer.byteLength(body) > 55_000
-      ? heading("walkthrough", "Walkthrough") +
-        "\n\n" +
-        outcome +
-        "\n\n" +
-        countText +
-        "\n\nSee the inline findings; full overview exceeded GitHub's body limit."
-      : body;
+  // Only independently confirmed findings reach this public summary. Keep
+  // the entire native inline review and the rich artifact, even when there
+  // are too many findings (or too much evidence) for a short summary.
+  const prioritized = [...result.summaries].sort(
+    (a, b) => Number(b.severity === "high") - Number(a.severity === "high"),
+  );
+  const shortFindings = prioritized.slice(0, 5).map((f) => {
+    const location =
+      "<code>" +
+      esc(f.path) +
+      ":" +
+      f.line +
+      "</code>" +
+      (f.side === "LEFT" ? " (removed line)" : "");
+    return (
+      "**" +
+      f.title +
+      (f.title.endsWith(".") ? "** " : ".** ") +
+      location +
+      " " +
+      (f.body.length <= 650
+        ? f.body
+        : "The full impact and correction are in the inline finding.")
+    );
+  });
+  const extra = Math.max(0, count - shortFindings.length);
+  const status =
+    c.partial || result.withheld || result.verificationPartial
+      ? "**Review limitations.** See scope below; this is not a merge approval."
+      : "";
+  const shortOmissions = [...c.omissions]
+    .slice(0, 3)
+    .map(([path, reason]) => {
+      const name = pathText(path);
+      return name ? "- " + name + ": " + reason : "- Sensitive path omitted.";
+    })
+    .join("\n");
+  const publicAudit =
+    countText +
+    gaps +
+    (shortOmissions ? "\n\n" + shortOmissions : "") +
+    (c.omissions.size > 3
+      ? "\n\n" +
+        (c.omissions.size - 3) +
+        " more omitted paths in the full report."
+      : "") +
+    (c.missingReceipts.length
+      ? "\n\n**No pinned source receipt:** " +
+        c.missingReceipts.length +
+        " reportedly reviewed file(s)."
+      : "") +
+    (result.verificationPartial
+      ? "\n\nIndependent verification reported incomplete scope."
+      : "") +
+    "\n\nCandidate disposition: " +
+    count +
+    " confirmed, " +
+    result.withheld +
+    " withheld, " +
+    result.repeated +
+    " previously reported. No tests or code executed." +
+    (receipt.requestedSpecialists
+      ? "\n\nRequested two specialists; " +
+        receipt.delegated +
+        " subagent(s) returned recorded GitHub reads. " +
+        (receipt.delegated < 2
+          ? "Delegated inspection was not fully established."
+          : "")
+      : "") +
+    "\n\nInspection risk: " +
+    risk +
+    ". This is not a merge approval.";
+  const reviewBody = [
+    "**PR review · `" + j.head.slice(0, 8) + "`**",
+    ...shortFindings,
+    count ? "" : outcome,
+    extra
+      ? "**" + extra + " more confirmed findings** in the inline review."
+      : "",
+    status,
+    "Static review · " +
+      count +
+      " confirmed · " +
+      c.pinned +
+      "/" +
+      scope.total +
+      " source receipts · tests not run.",
+    details("Review scope & verification", publicAudit),
+    "Full walkthrough and evidence in the PR artifact when available.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const limit = 180_000;
   const intro =
     Buffer.byteLength(body) <= limit - 1000

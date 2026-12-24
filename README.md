@@ -10,7 +10,7 @@ The button targets the repository's default branch. For an unmerged preview, sel
 
 - The managed Codex-harness agent `openai-code-review-v1`, with its built-in instructions, model and read-only GitHub tools. It can navigate the repository, trace callers and inspect tests; it is not restricted to a 30-file diff snippet.
 - Two specialists requested for larger reviews (callers and tests); a separate fresh session adversarially verifies candidate defects and optional learning. No unverified findings are published.
-- A polished walkthrough, grouped changes, optional flow diagram, collapsible risk/scope, and separate inline verified findings on their actual changed lines. A supplementary native PR artifact carries the commit-associated report where GitHub supports it.
+- Concise review comments lead with verified, actionable findings, exact file/line locations and concrete fixes. All confirmed findings retain their inline anchors and expandable evidence. The native PR artifact carries the full walkthrough, grouped changes, diagrams, risk and coverage where GitHub supports it.
 - Durable per-PR deduplication and exact-merged-head repository learning, isolated by installation, repository and target branch.
 - Signed webhooks, a bounded asynchronous queue, scoped credentials, revision checks, spending controls and explicit incomplete-coverage reporting.
 
