@@ -1,0 +1,4 @@
+GITHUB_APP_ID= # GitHub App settings > App ID
+GITHUB_PRIVATE_KEY= # GitHub App PEM; replace newlines with literal backslash-n
+GITHUB_WEBHOOK_SECRET= # Identical random secret here and in the GitHub App
+OPENAI_API_KEY= # OpenAI project API key

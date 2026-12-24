@@ -1,26 +1,5 @@
-# Security Policy
+# Reporting security issues
 
-This Codex fork is maintained independently of Anthropic. Report fork vulnerabilities privately through the repository security advisory channel when available, or contact the fork maintainer without posting credentials or exploit details publicly. See [runtime security guidance](./docs/security.md).
+Report privately to the repository maintainer using GitHub's private vulnerability reporting when available. Do not post actual webhook payloads, private PR source, installation tokens, vault/session credentials or private keys in public issues or logs. Rotate affected keys in GitHub, Cloudflare and the OpenAI project if exposure is suspected.
 
-The original upstream policy is preserved below for vulnerabilities in the Anthropic upstream project; its bounty program does not cover this fork.
-
-<details>
-<summary>Original Anthropic upstream security policy — not supported by the Codex runtime</summary>
-
-# Security Policy
-
-Thank you for helping us keep this action and the systems they interact with secure.
-
-## Reporting Security Issues
-
-This repository is maintained by [Anthropic](https://www.anthropic.com/).
-
-The security of our systems and user data is Anthropic’s top priority. We appreciate the work of security researchers acting in good faith in identifying and reporting potential vulnerabilities.
-
-Our security program is managed on HackerOne and we ask that any validated vulnerability in this functionality be reported through their [submission form](https://hackerone.com/4f1f16ba-10d3-4d09-9ecc-c721aad90f24/embedded_submissions/new).
-
-## Anthropic Bug Bounty
-
-Our Bug Bounty Program Guidelines are defined on our [HackerOne program page](https://hackerone.com/anthropic).
-
-</details>
+The Worker validates signed GitHub events, uses separate installation-scoped publisher and read-only reader tokens, binds the reader to an ephemeral OpenAI vault, and publishes only commit-pinned independently verified findings. Managed review sessions can read any source permitted by the installed repository token; they do not run PR code. The Worker does not persist raw prompts, tool transcripts, review prose, or installation tokens. Session deletion and retention depend on OpenAI's service. Only install on repositories whose source processing and access controls have been approved. See the README and verification/memory documentation.

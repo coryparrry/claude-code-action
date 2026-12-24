@@ -1,94 +1,22 @@
-# Review verification and memory
+# Adversarial code review and separate verification
 
-Native reviews have two separate read-only model passes. The reviewer proposes
-candidates. A fresh verifier tries to disprove each claim by checking its trigger,
-causal path, caller guards, supported configuration, existing tests and whether
-the patch introduced the defect. Both passes use the configured model and effort;
-the verifier has no reviewer conversation, GitHub tools, shell or write access.
+Use the [official prebuilt agent contract](https://developers.openai.com/api/docs/guides/agents-api/prebuilt-agents/code-review). Cloudflare supplies the PR URL, immutable target tip, head, merge base and total changed-file count, opens a session without a sandbox, and inherits the prebuilt instructions and tools. It requests a structured report using the [session configuration](https://developers.openai.com/api/docs/guides/agents-api/configuration), rather than replacing the agent's prompt or tool definitions. Reviews spanning at least ten files ask two specialists to inspect callers and tests. Actual root and subagent tool receipts are read after completion; no delegation is presumed successful solely from the request.
 
-Only a **confirmed, high-confidence defect introduced by the patch** can produce
-a new inline comment. That comment displays “Confidence: high · independent static
-inspection” and includes the trigger, source evidence and counterargument checked.
-Confidence is a qualitative inspection judgment, not a calibrated probability.
-The gate requires successful recorded Read calls for the prepared patch, cited source lines and each confirmed current-code location. A model’s assertion that it inspected code is insufficient. Neither pass executes tests. This gate reduces unsupported publication; it does
-not establish a measured false-positive rate or guarantee every bug is found.
+When a candidate defect or learning exists, start a second independent session with the same pinned identity and scoped read credential. Include the draft as reference data (not its conversation or hidden reasoning). Require an individual verdict for every candidate, exact source checks, a reachable trigger, causal impact, evidence of testing/guard inspection, and a counterargument. Suppress uncertain, repeated, pre-existing or unsupported findings. Only independently confirmed high-confidence introduced defects can be posted. "High confidence" is a qualitative judgment, not a calibrated probability.
 
-Medium/low-confidence, uncertain, rejected, pre-existing and preference-only claims
-stay out of the PR thread. The verifier report retains actual read ranges and every candidate disposition
-for inspection. The overview's outcome and merge-risk assessment come from the
-verified evidence, rather than repeating the first pass's rejected claims.
-Missing, duplicate, malformed or stale verifier decisions fail the review before
-publication. There is no fallback that publishes unverified candidates.
+The Worker checks source evidence mechanically:
+- Validate the exact pinned identity in both reports.
+- Observe completed, non-error GitHub MCP calls for the correct repository and PR. Candidate proof requires an actual cited full-SHA file read in the verifier's items, and a diff/file-list read for the PR.
+- Hash returned tool source in memory, discard the body, fetch source again via GitHub at the exact head/merge-base commit, and require the matching file blob digest, line and exact source evidence. Require current-head evidence even for a removed line.
+- Validate the commentable changed line, side, complete hunk and file addition/deletion counts. Withhold an invalid anchor; never put a finding on unrelated code.
+- Recover stable finding IDs from prior bot-owned PR comments. This includes resolved discussions; never reopen them. The verifier can identify semantically repeated claims from the recent history, and the publisher suppresses exact stable IDs even when lines have moved.
 
-## Durable PR memory
+Inspecting a successful tool call is not proof that the agent interpreted it correctly; the second session substantially reduces unsupported publication but is not a measured precision guarantee. No tests run in either session. The result distinguishes reported coverage from observed immutable source reads; reported coverage without a source-return receipt remains partial, including old-side removal reads and delegated work whose evidence was not available. Missing required dispositions or inconclusive sessions fail closed; there is no shallow fallback.
 
-Every run reads all pages of the PR's prior bot finding threads, including resolved
-threads. The repository, PR number and bot identity scope this memory; there is no
-shared personal or cross-repository memory store. Human-authored markers cannot
-suppress bot findings. GitHub's stored threads survive runner/session restarts. Legacy grouped comments and findings in native review bodies are included; compact finding evidence is retained when their overviews are retired.
+## Asynchronous execution
 
-The first pass sees that history. The verifier matches equivalent claims by their
-trigger and cause, even when the title or line changed. The trusted publisher also
-checks stable finding IDs against prior bot comments immediately before posting.
-A known finding stays in its original thread. The action does not reopen resolved
-threads or post another inline copy of the same claim. A distinct new defect can
-still be reported. If history cannot be read completely, publication fails closed.
+Use the documented Agents API `OpenAI-Beta: agents=v1` header and `/v1/agents/sessions` creation, turn-list and item-list operations. A unique metadata request ID is stored **before** each vault, credential or session create. Recover an ambiguous response by querying the service's metadata filter and checking returned identities. Do not create another paid session on an empty eventually-consistent listing. A definite rate limit may be retried; a failed/cancelled session is not restarted automatically.
 
-Only one full current overview remains visible. Earlier overviews link to it and
-retain their original inline discussions. The overview no longer repeats detailed
-finding text.
+The room persists only resource IDs, revision, intent, prior finding IDs and terminal outcome; finished agent reports are fetched again for publication-only rate limits. Before any GitHub POST, record intent. If its result is ambiguous, reconcile against the app's commit-pinned review marker. Never blindly repost. Retried work cleans up the known sessions (cancelling active work if needed) and the short-lived vault. An abandoned hosted session requests expiry after 60 minutes of inactivity. The GitHub token expires independently.
 
-## Limits and evidence
-
-The installed native-review workflow allows 60 total turns; command jobs retain 30.
-`max_turns` and `max_budget_usd` apply across both phases. The reviewer receives two
-thirds of configured turns/cost, reserving the rest for verification. Unused
-allowance remains available to the verifier. Native reviews require at least two
-configured turns. Missing usage accounting or exhausted limits prevent publication.
-The USD guard remains an estimate checked after responses, not an account billing cap.
-
-`execution_file` retains the reviewer report. `verification_file` retains the
-separate verifier report, including withheld candidates. Generated workflows upload
-both. A successful model pass is not a passing CI run or merge approval.
-
-## Cache and call reuse
-
-A review with no candidate findings skips the verifier and produces no verifier
-report. If no new verified findings remain after deduplication, the run succeeds
-without a GitHub review or review URL. The run logs and artifacts retain the
-inspection result. Existing findings stay in their original threads. Published
-reviews on the same head are reused without another model run.
-
-SDK calls use a stable, hashed repository-and-phase cache key across commits and
-reruns. The runtime keeps provider-default retention for frequent tool loops rather than
-opting into more expensive 12-hour writes, and does not send model-specific
-retention settings to older fallback models.
-The provider still requires an identical prompt prefix; a cache key does not force
-a hit. Reviewer and verifier contexts remain independent. Reports expose cache
-read and write token counts, so reuse can be measured.
-
-Scoped Git keeps repository hooks disabled. It refuses to push newly introduced
-Git LFS pointers because it cannot safely run the repository's pre-push upload
-hook. A trusted LFS upload step is required for that unsupported delivery path.
-
-Plan/read-only mode blocks scoped Git, file-operation and standard GitHub MCP
-repository mutations even when explicitly allowed. The dedicated tracking-comment
-update tool remains available to report progress; read-only does not suppress
-that reporting channel.
-
-## Follow-up review efficiency and delivery edges
-
-Retired overviews keep their original replacement link instead of being rewritten
-on every later commit. Only the previous full overview is retired, keeping update
-work linear across a PR's history. Finding memory retains the claim and cause
-before clipping long verification appendices.
-
-Symlink targets are preserved as regular text directly from HEAD objects, never
-by following their destinations, so target-line findings can satisfy the read gate.
-Scoped Git diffs check both Read and Grep denials for every changed path before
-returning content. Agent-mode PR writes prepare a clean actual-head checkout in
-place of GitHub's synthetic merge ref and refuse to overwrite existing work.
-
-A remotely confirmed push remains eligible for isolated validation even if a
-later model call fails. The model failure stays visible separately from the
-validation result.
+The runtime tests use fixtures matching the public API schema; no live authentication or model claims are made. See [session management](https://developers.openai.com/api/docs/guides/agents-api/sessions/manage), [vault authentication](https://developers.openai.com/api/docs/guides/agents-api/tools/vaults) and [turn items](https://developers.openai.com/api/reference/resources/beta/subresources/agents/subresources/sessions/subresources/turns/subresources/items/methods/list/).

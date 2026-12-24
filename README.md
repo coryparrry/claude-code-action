@@ -1,231 +1,76 @@
-# Codex GitHub Action
+# OpenAI PR Reviewer
 
-A fork of [Anthropic's Claude Code Action](https://github.com/anthropics/claude-code-action) that uses **the OpenAI Agents SDK with a Codex model and your OpenAI API key**. It retains the GitHub issue/PR context, mention triggers, tracking comments, branch handling, tools, and cleanup. The runtime uses `@openai/agents` pinned to `0.18.0` with the OpenAI Responses API and `gpt-6-luna` by default. The Agents SDK owns the model/tool loop; this action does not install or run the Codex CLI, Claude Code, or the Claude Agent SDK.
+One purpose: deep, source-based pull request review. A GitHub App on Cloudflare Workers orchestrates OpenAI's official [prebuilt code review agent](https://developers.openai.com/api/docs/guides/agents-api/prebuilt-agents/code-review), then independently verifies candidates, publishes useful native findings, and retains bounded repository knowledge.
 
-This is an independent adaptation, not an official OpenAI or Anthropic release. The upstream MIT copyright and license notices are retained in [LICENSE](LICENSE).
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/coryparrry/claude-code-action)
 
-Explicit adversarial reviews post only when a separate verifier confirms a new finding. Published reviews use GitHub’s native layout: a walkthrough-led summary with grouped changes, an optional flow diagram and expandable review details, plus inline comments only for new defects confirmed with high confidence by a separate verification pass. PR history provides durable memory so open and resolved findings are not posted again. See [verification and memory](docs/review-verification.md). See [review presentation](docs/review-presentation.md) for the format and named-bot setup. The review treats implementation claims and green checks as unverified. It reads the actual patch, traces production paths and tries counterexamples; a test-only report is not a review. Review the plan separately before coding; request the code review once after the diff and checks are stable.
+The button targets the repository's default branch. For an unmerged preview, select the published branch containing the Worker as the template source. Native Cloudflare projects use the `cf` CLI and `cloudflare.config.ts`.
 
-Cross-PR repository learning is available through the [guided installer](docs/installer.md).
-It installs both workflows and automatically provisions an isolated memory branch
-per repository, with no additional storage credentials. [Design and limits](docs/repository-memory.md).
+## What you get
 
-## Quickstart
+- The managed Codex-harness agent `openai-code-review-v1`, with its built-in instructions, model and read-only GitHub tools. It can navigate the repository, trace callers and inspect tests; it is not restricted to a 30-file diff snippet.
+- Two specialists requested for larger reviews (callers and tests); a separate fresh session adversarially verifies candidate defects and optional learning. No unverified findings are published.
+- Concise review comments lead with verified, actionable findings, exact file/line locations and concrete fixes. All confirmed findings retain their inline anchors and expandable evidence. The native PR artifact carries the full walkthrough, grouped changes, diagrams, risk and coverage where GitHub supports it.
+- Durable per-PR deduplication and exact-merged-head repository learning, isolated by installation, repository and target branch.
+- Signed webhooks, a bounded asynchronous queue, scoped credentials, revision checks, spending controls and explicit incomplete-coverage reporting.
 
-When the latest stable release includes `codex-action.tgz`, run this command
-from the GitHub repository you want to connect:
+[Verification](docs/review-verification.md) · [Presentation](docs/review-presentation.md) · [Memory](docs/repository-memory.md) · [Migration and capability comparison](docs/reviewer-migration.md)
 
-```bash
-npx --yes --allow-remote=all https://github.com/coryparrry/claude-code-action/releases/latest/download/codex-action.tgz install
+## Set it up
+
+1. In GitHub **Settings → Developer settings → GitHub Apps**, create a private app. Choose a unique name and homepage URL; set **Webhook URL** to `https://<worker>.<subdomain>.workers.dev/github` and generate a strong secret. Grant **Contents: read-only**, **Pull requests: read and write**, **Metadata: read-only** (implicit). Subscribe only to **Pull request**. Do not grant Issues, Actions, Checks, administration, or Contents write. The bundled [manifest](github-app-manifest.json) documents these settings; replace its placeholder URL if registering from it.
+2. Generate the GitHub App private key. Click **Deploy to Cloudflare**; the button runs `cf build` then `cf deploy --prebuilt`. It does not prompt for secrets on native cf projects. Add these four values as encrypted Worker settings in **Settings → Variables and Secrets** (or use `cf workers secrets update`). Use a Workers paid plan for large PRs with multiple upstream requests.
+3. Obtain an OpenAI application key for a dedicated API project that has access to the **Agents API** and the prebuilt reviewer. For a restricted key grant `api.agents.read`, `api.agents.write`, `api.responses.write`, `api.vaults.read`, and `api.vaults.write`. See the [Agents quickstart](https://developers.openai.com/api/docs/guides/agents-api/quickstart) and [vault permissions](https://developers.openai.com/api/docs/guides/agents-api/tools/vaults). You do not need to provide an account-wide GitHub PAT or create a permanent shared vault.
+4. Verify a successful GitHub webhook ping and install on **one private test repository** first. Open a small non-draft PR with a controlled defect. Verify it gets one accurate inline review with the expected revision and evidence, optional artifact, and no source changes. Repeat delivery; then merge and confirm that only relevant learning appears in a later review. Repeat with a second test repository before broader rollout.
+
+| Worker secret | Value |
+| --- | --- |
+| `GITHUB_APP_ID` | App ID, not client ID |
+| `GITHUB_PRIVATE_KEY` | Complete PEM (multiline or literal backslash-n) |
+| `GITHUB_WEBHOOK_SECRET` | Identical to the GitHub webhook secret |
+| `OPENAI_API_KEY` | Restricted project key with Agents and vault access |
+
+### Review controls
+
+Cloudflare Worker text settings live in [cloudflare.config.ts](cloudflare.config.ts).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `REVIEW_MODE` | `automatic` | Review open/reopen/new commits, ready-for-review and target changes. Set to `label` for explicit stable-diff review only. |
+| `REVIEW_LABEL` | `adversarial-review` | In label mode, applying this label triggers the review. Reapply for a material new revision. GitHub controls who can label. |
+| `REVIEW_BUDGET_CENTS` | `500` | Best-effort session spending limit, in USD cents, including any delegated work. |
+| `VERIFY_BUDGET_CENTS` | `250` | Separate best-effort verifier session limit; skipped if no candidates or learning. |
+
+The published agent chooses its default model; there is **no silent fallback** to a different model or shallow Responses scan. The [session spending control](https://developers.openai.com/api/docs/guides/agents-api/sessions/manage) can lag or be unavailable, so actual usage may exceed the values. Set an enforced key/project limit appropriate to your workload. Cloudflare costs are separate. A 64-job backlog and two active review jobs per repository control local concurrency; configure your project limits for total installations.
+
+## Credential and data boundary
+
+A signed event selects the target repository; the Worker validates GitHub's token response. The publisher's short-lived one-repository token permits native review writes. A **different read-only, one-repository token** is attached to a temporary OpenAI vault bound to GitHub's read-only MCP endpoint. No tokens enter model prompts or durable room storage. Neither session overrides the prebuilt tools or instructions, nor uses a sandbox. The app never runs PR code or modifies branches. GitHub's hosted MCP accepts installation tokens (see [GitHub MCP authentication](https://github.com/github/github-mcp-server/blob/main/docs/policies-and-governance.md)); validate permission and credential support during the live smoke.
+
+The hosted agent reads repository source and tool outputs through GitHub MCP, so do not install on a repository unless processing that source with OpenAI is approved. The Worker filters obvious credentials, unsafe model prose and sensitive findings before publication and long-term memory. The built-in agent has read access across its allowed repository, not just the diff; this is **not** a guarantee that it never reads sensitive files, nor a data-retention guarantee from OpenAI. Sessions request expiry and deletion; only sanitized memory notes, scoped IDs and status are retained durably by the Worker. Review comments/artifacts stay on GitHub. Use a dedicated project whose retention and access controls meet your requirements.
+
+## Reliability, limits, and operations
+
+The request is acknowledged only after enqueue. Polls use stored IDs and do not create replacement paid sessions after uncertain creation or failed output. Metadata recovers an accepted create whose response was lost. Both initial and final PR identity are checked; a changed target tip re-pins the review, while stale/draft/closed heads are discarded. GitHub cannot atomically reject a review solely because another head arrived during the POST: every review is pinned to the SHA it actually examined.
+
+A normal review requests up to 45 minutes from its first start, less than the reader token's one-hour lifetime. The job stops and requests cleanup at the next alarm after expiry; expiry of the hosted session is separately configured. GitHub's file listing is limited to 3,000 files. Agent search is not restricted to an arbitrary first-30-file cut-off. The verifier admits at most 30 distinct valid inline findings; budget exhaustion, missing/truncated patches, unavailable tool results and unverified source suppress claims. Scope reports actual file counts, recorded reads and unread paths.
+
+`GET /health` verifies the Worker route only. `POST /github` rejects unsigned or unconfigured events; unrelated public routes are disabled. Inspect Cloudflare logs for bounded status metadata. If a review requires webhook redelivery, first correct the upstream cause and check for an existing review. In GitHub App **Advanced → Recent deliveries**, explicitly redeliver the event (or reapply the configured review label). An explicit redelivery may incur a new analysis. Do not retry blindly when an ambiguous paid create has not been reconciled: check the OpenAI project's sessions by request metadata and clean abandoned resources. Retried cleanup never starts new reviews. If a service remains unavailable, the room retains resource IDs for cleanup; the reader token expires independently.
+
+The native PR Artifacts API is a public preview; a permission or availability failure does not prevent the native COMMENT review. No automatic approval, request-changes, check-run pass, merge, or unrelated actions.
+
+## Local development
+
+Node 24 LTS; use native cf:
+
+```sh
+npm ci
+npm test             # cf build plus offline contract and real runtime tests
+npm run format:check
+npm run deploy:check # cf deploy --prebuilt --dry-run, no upload
+npm run dev          # local simulator
 ```
 
-The installer uses Node.js 20 or later and GitHub CLI. It detects the repository,
-sets up the OpenAI key, and opens a draft setup PR. Merge the PR to enable
-`/codex` and opt-in adversarial reviews. [Installer guide](docs/installer.md)
+Offline tests exercise actual serialized API requests and the deployed Worker bundle with simulated upstreams. They require no secrets. Live account/model access, MCP bearer authentication, exact hosted tool-result formats, actual review quality and billing still need the operator-managed smoke test above.
 
-### Manual workflow setup
-
-The examples pin source commit `3cbc03cf0a89a55b2cc898da99b0dcfb95855ea0`, which includes verified native reviews, requested-change delivery and bounded repository learning. Existing installations can run the guided installer to update both workflows and enable automatic cross-PR memory. The manual examples below run reviews without the separate memory publisher.
-Create the `adversarial-review` label once if needed. A trusted user applies it
-to an open, non-draft, same-repository PR after implementation and checks.
-Ordinary PR events do not run review; remove and deliberately reapply the label
-only when a material new head needs review.
-
-Add your existing OpenAI key as the repository Actions secret `OPENAI_API_KEY`. Save this workflow as `.github/workflows/codex.yml` in the repository where you want the action to operate. Replace `your-github-username` with the trusted user's login. The workflow must be on the default branch for `issue_comment` events.
-
-```yaml
-# Managed by the Codex GitHub Action installer.
-name: Codex
-
-on:
-  issue_comment:
-    types: [created]
-  issues:
-    types: [opened]
-  pull_request:
-    types: [labeled]
-  pull_request_review_comment:
-    types: [created]
-  pull_request_review:
-    types: [submitted]
-
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  actions: read
-
-jobs:
-  codex:
-    if: >-
-      (github.actor == 'your-github-username') &&
-      (
-        ((github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
-          contains(github.event.comment.body, '/codex')) ||
-        (github.event_name == 'pull_request_review' &&
-          contains(github.event.review.body, '/codex')) ||
-        (github.event_name == 'issues' &&
-          (contains(github.event.issue.body, '/codex') ||
-           contains(github.event.issue.title, '/codex')))
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - id: agent
-        uses: coryparrry/claude-code-action@3cbc03cf0a89a55b2cc898da99b0dcfb95855ea0
-        with:
-          trigger_phrase: "/codex"
-          openai_api_key: ${{ secrets.OPENAI_API_KEY }}
-          codex_model: "gpt-6.1-terra"
-          codex_effort: high
-          max_turns: "30"
-          track_progress: "true"
-      - name: Save execution report
-        if: ${{ always() && steps.agent.outputs.execution_file != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: codex-command-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ steps.agent.outputs.execution_file }}
-            ${{ steps.agent.outputs.verification_file }}
-          if-no-files-found: error
-          retention-days: 7
-
-  codex_review:
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.action == 'labeled' &&
-      github.event.label.name == 'adversarial-review' &&
-      (github.actor == 'your-github-username') &&
-      github.event.pull_request.state == 'open' &&
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    concurrency:
-      group: codex-review-${{ github.repository }}-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Prepare PR diff
-        env:
-          CODEX_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CODEX_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: >-
-          git diff --no-ext-diff --no-textconv "$CODEX_PR_BASE_SHA...$CODEX_PR_HEAD_SHA" -- > .git/codex-review.diff
-      - id: agent
-        uses: coryparrry/claude-code-action@3cbc03cf0a89a55b2cc898da99b0dcfb95855ea0
-        with:
-          trigger_phrase: "/codex"
-          openai_api_key: ${{ secrets.OPENAI_API_KEY }}
-          codex_model: "gpt-6.1-terra"
-          codex_effort: high
-          max_turns: "60"
-          review_mode: "true"
-          codex_sandbox: read-only
-          prompt: |
-            Independently challenge the finished implementation in this pull request for bugs, regressions, security or privacy issues, and scope drift.
-            Read the prepared patch in .git/codex-review.diff first; it includes removed lines as well as additions.
-            Trust nothing by default. Treat the author's summary, test fixtures, green checks, and claimed runtime paths as hypotheses, not proof. Independently trace normal production entry points, callers, data, and trust boundaries. Read what relevant tests actually exercise and where they could give false confidence. Try concrete counterexamples and failure cases; cite exact code, the attempted challenge, its observed or reasoned result, and material gaps. Running tests, restating the diff, or quoting green checks does not count as a code review. Explicitly report any material scope you could not verify; missing source or essential evidence makes the review incomplete.
-            Return actionable findings and a concise summary together.
-            Propose candidate findings using the native review schema. A separate verifier checks them before publication. Only new, high-confidence patch defects receive inline comments; remembered findings stay in their existing threads. Do not create severity-specific reviews or a combined findings comment.
-            Do not edit files, commit changes or implement fixes during this review.
-            The author can request an implementation in a comment with /codex.
-      - name: Save execution report
-        if: ${{ always() && steps.agent.outputs.execution_file != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: codex-review-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ steps.agent.outputs.execution_file }}
-            ${{ steps.agent.outputs.verification_file }}
-          if-no-files-found: error
-          retention-days: 7
-```
-
-Mention `/codex` in an issue or PR comment to ask a question, review code, or request a change. For a shared repository, adjust the workflow's actor restriction for trusted collaborators; the action also verifies repository write access.
-
-For an existing installation, change the workflow's mention condition to
-`/codex` and set `trigger_phrase: "/codex"` on the action step. Both
-must agree, including when the workflow pins an older action revision. Custom trigger phrases remain supported.
-
-The action uses the workflow GitHub token. A repository-scoped `github_token` can be supplied when a custom bot or additional permissions are needed. Set `bot_name` to that token's comment author login for sticky comments. Changes pushed with the default workflow token follow GitHub's normal restrictions on triggering other workflows.
-
-For authentication alternatives and custom GitHub Apps, see the [setup guide](docs/setup.md).
-
-## Automated prompts
-
-The upstream `prompt` input supports non-interactive automation, for example a manually dispatched code review:
-
-```yaml
-name: Codex review
-on: workflow_dispatch
-permissions:
-  contents: read
-jobs:
-  review:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v6
-      - uses: coryparrry/claude-code-action@3cbc03cf0a89a55b2cc898da99b0dcfb95855ea0
-        with:
-          openai_api_key: ${{ secrets.OPENAI_API_KEY }}
-          codex_sandbox: read-only
-          prompt: Review the repository and report concrete bugs without editing files.
-```
-
-## Runtime and configuration
-
-The runtime uses `@openai/agents` pinned to `0.18.0` with the OpenAI Responses API and `gpt-6-luna` by default. The Agents SDK owns the model/tool loop; this action does not install or run the Codex CLI, Claude Code, or the Claude Agent SDK.
-
-Preparation builds the GitHub context and scoped MCP configuration. The SDK then executes the agent with registered file, shell, MCP, task, and workflow tools and adapts completed messages into the action's execution report. An incomplete or failed agent run fails the action.
-
-| Input or feature                                       | Agents SDK adaptation                                                                                                       |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `codex_model`, `codex_effort`                          | OpenAI model selection and reasoning effort; default model is `gpt-6-luna`.                                                 |
-| `max_turns`, `max_budget_usd`, `fallback_model`        | SDK-owned turn limits, estimated token budget, and eligible model-request fallback.                                         |
-| `allowed_tools`, `disallowed_tools`, `permission_mode` | Tool permission policy applied to registered tools before execution.                                                        |
-| `system_prompt`, appended instructions                 | Trusted system instructions and additional task guidance.                                                                   |
-| `settings`, `setting_sources`                          | User/project/local settings, environment, hooks, MCP, and component configuration.                                          |
-| `plugins`, `plugin_marketplaces`                       | Configuration components loaded by this action; supported Codex and legacy manifest formats do not select a Claude runtime. |
-| Commands, skills, Task, Workflow                       | Repository/plugin instructions, command arguments, subagents, and workflow execution in the SDK loop.                       |
-| `mcp_config`, tool selection                           | Custom stdio/HTTP MCP servers and existing GitHub integrations.                                                             |
-| `structured_output` output                             | Validated JSON result for a schema supplied with `codex_args: --json-schema ...`.                                           |
-| Progress, sticky comments, inline review               | Existing GitHub presentation, classification, signing, branch handling, and cleanup.                                        |
-
-`codex_args` takes precedence over the legacy `claude_args` name. Both describe action configuration; they are not arbitrary arguments to a CLI subprocess. Legacy `.claude` settings, command, and plugin format names are compatibility inputs, not a Claude execution backend. Authentication supports OpenAI API keys, OpenAI WIF, Bedrock bearer or AWS signing credentials and Azure OpenAI credentials. See [setup](docs/setup.md) and the [feature comparison](docs/feature-parity.md) for limits. `additional_permissions` requests installed App permissions; it cannot elevate a workflow token.
-
-See [all action inputs](action.yml), the [base-action reference](base-action/README.md), and the retained [workflow feature guides](docs/usage.md). The available adapter surfaces are distinct from live qualification: offline checks do not establish a complete model-driven GitHub task end to end.
-
-Trusted write tasks receive the scoped GitHub token and repository/event metadata for existing `gh` and script workflows. OpenAI model credentials remain excluded from tool subprocesses. Non-write exceptions use configured GitHub MCP capabilities rather than exposing the GitHub token to shell commands.
-
-## Run limits, costs, and sessions
-
-`max_turns` limits model turns. Set job `timeout-minutes` for the main action; the base action also exposes `codex_timeout_minutes` for its agent run. `max_budget_usd` checks an estimate from reported model token usage and the configured token-rate table after model responses. This is not an account spending cap: a response can cross the estimate before execution stops. Cached input, cache writes, long-context rates, output tokens and standard hosted web-search call charges are included. Other separately billed tools, pricing tiers and actual invoiced charges are not included. With a USD limit, models without a configured rate fail rather than assuming zero cost.
-
-`continue_session` selects the latest saved session, and `resume_session` selects a specific saved ID. History is stored on the runner and scoped to the workspace. It survives repeated runs only while that storage exists; persistence across Actions jobs requires a suitable Actions cache or other explicit storage. Protect session history as repository data and restore it only for the same trusted workspace.
-
-## Fork policy and credentials
-
-Fork PR execution is disabled, including PR/review events, PR comments, and associated workflow-run events. This is enforced before preparation or model execution. Confirmed fork requests produce `skipped_due_to_fork=true`; missing source identity or lookup failures fail closed. An upstream comment workflow with no PR association also fails closed because its default-branch commit cannot establish which PR was commented on. This policy blocks action execution; it does not prevent people from forking a public repository.
-
-API authentication uses the OpenAI key supplied to the SDK model client. Shell subprocess environments exclude OpenAI credentials; GitHub MCP tools receive their scoped GitHub token, and trusted write tasks receive explicit GitHub CLI authentication. Execution artifacts and diagnostics redact recognized keys and active credentials. Root and nested PR-authored Codex configuration/instructions are restored from the trusted base, with inert review copies preserved. Workflow tokens are retained for later workflow steps. When configured with GitHub App credentials, the action mints a repository-scoped installation token and attempts revocation after final comment classification.
-
-## Verification status
-
-Verification covers offline model/transport fixtures, configuration parsing, and relevant upstream regression suites. These checks do not establish a complete model-driven GitHub task, live cloud authentication, or a published release. See [the feature comparison](docs/feature-parity.md) for scope and remaining differences, and [the port worklog](docs/CODEX_PORT_WORKLOG.md) for recorded checks.
-
-Fork CI runs offline tests, formatting, type checking, and the inherited workflow checks with Bun `1.4.2`. The [cloud provider guide](docs/cloud-providers.md) describes the supported OpenAI authentication contracts. Upstream model-calling CI remains preserved under `examples/upstream-workflows` without running in this fork.
-
-Nonsecret build/test variables from the workflow environment and `settings.env` reach Codex tools. Reserved runtime controls and credential variables remain excluded.
+The MIT license and Anthropic attribution are preserved. This is an independent adaptation, not an official OpenAI or Anthropic release.

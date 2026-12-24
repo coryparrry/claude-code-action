@@ -1,37 +1,8 @@
 ---
-name: Bug report
-about: Create a report to help us improve
-title: ""
-labels: bug
-assignees: ""
+name: Reviewer bug
+about: Report unexpected PR-review behaviour
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+What did you expect, and what happened instead?
 
-**To Reproduce**
-Steps to reproduce the behavior:
-
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
-
-**Expected behavior**
-A clear and concise description of what you expected to happen.
-
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
-
-**Workflow yml file**
-If it's not sensitive, consider including a paste of your full Codex workflow.yml file.
-
-**API Provider**
-
-[ ] OpenAI API key (supported backend)
-
-**Runtime details**
-Codex CLI version, `codex_args` / legacy `claude_args`, and any custom settings or MCP servers (redact credentials).
-
-**Additional context**
-Add any other context about the problem here.
+Include the Worker revision, GitHub event type, HTTP status and whether the local test reproduces it. Do not include real repository code, private keys, tokens, webhook secrets, or unredacted payloads.

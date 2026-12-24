@@ -1,163 +1,19 @@
-name: CI
-
-on:
-  pull_request:
-  workflow_call:
-
+name: Worker checks
+on: [push, pull_request]
 permissions:
   contents: read
-
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@v4
         with:
-          bun-version: 1.4.2
-
-      - name: Install dependencies
-        run: bun --no-env-file install --frozen-lockfile
-
-      - name: Check review and installer complexity
-        run: bun --no-env-file run check:review-complexity
-
-      - name: Check release qualification documentation
-        run: bun --no-env-file scripts/audit-qualification-documentation.mjs
-
-      - name: Run tests (includes expected probe warnings)
-        run: bun --no-env-file test
-
-      - name: Package installer preview
-        run: npm run pack:installer -- 0.0.0-preview "$RUNNER_TEMP"
-
-      - name: Upload installer preview
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
-          name: codex-action-installer
-          path: ${{ runner.temp }}/codex-action.tgz
-          if-no-files-found: error
-
-      - name: Explain expected test diagnostics
-        if: always()
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'MARKDOWN'
-          The suite deliberately exercises rejection paths. Probe-comment warnings come from tests that verify those comments are blocked. A successful test job means its assertions passed; these expected fixture warnings are not production incidents.
-          MARKDOWN
-
-  prettier:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-
-      - name: Install dependencies
-        run: bun --no-env-file install --frozen-lockfile
-
-      - name: Run prettier check
-        run: bun --no-env-file run format:check
-
-  typecheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-
-      - name: Install dependencies
-        run: bun --no-env-file install --frozen-lockfile
-
-      - name: Run TypeScript type check
-        run: |
-          bun --no-env-file run typecheck
-          cd base-action
-          bun --no-env-file run typecheck
-
-  production-package:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-
-      - name: Verify isolated production installs and offline SDK execution
-        run: bun --no-env-file scripts/verify-action-package.mjs
-
-  action-boundaries:
-    runs-on: ubuntu-24.04-firewall
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [recovery, repeat-tool, empty-failure]
-        include:
-          - scenario: recovery
-            expected: success
-          - scenario: repeat-tool
-            expected: failure
-          - scenario: empty-failure
-            expected: failure
-    steps:
-      - uses: actions/checkout@v6
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - name: Start isolated inference fixture
-        id: fixture
-        env:
-          BOUNDARY_CASE: ${{ matrix.scenario }}
-        run: |
-          node scripts/action-boundary-fixture.mjs "$BOUNDARY_CASE" "$RUNNER_TEMP/boundary-endpoint.txt" > "$RUNNER_TEMP/boundary-fixture.log" 2>&1 &
-          echo "pid=$!" >> "$GITHUB_OUTPUT"
-          for attempt in {1..50}; do
-            test -s "$RUNNER_TEMP/boundary-endpoint.txt" && break
-            sleep 0.1
-          done
-          test -s "$RUNNER_TEMP/boundary-endpoint.txt"
-          echo "OPENAI_BASE_URL=$(cat "$RUNNER_TEMP/boundary-endpoint.txt")" >> "$GITHUB_ENV"
-      - name: Exercise composite action (expected ${{ matrix.expected }})
-        id: runtime
-        continue-on-error: true
-        uses: ./base-action
-        with:
-          openai_api_key: offline-boundary-fixture-key
-          codex_model: gpt-6-luna
-          prompt: Review this change and report the result.
-          permission_mode: auto
-          allowed_tools: Write
-          codex_sandbox: workspace-write
-          claude_args: --permission-mode auto --no-session-persistence
-          max_turns: "5"
-      - name: Explain the expected action result
-        if: always()
-        env:
-          EXPECTED_RESULT: ${{ matrix.expected }}
-        run: |
-          echo "Expected action result: **$EXPECTED_RESULT**. The following assertions must pass. Failure-case action steps intentionally emit red annotations; an unexpected success or failure fails verification." >> "$GITHUB_STEP_SUMMARY"
-      - name: Verify outcomes, reports and side effects
-        env:
-          BOUNDARY_CASE: ${{ matrix.scenario }}
-          BOUNDARY_OUTCOME: ${{ steps.runtime.outcome }}
-          BOUNDARY_CONCLUSION: ${{ steps.runtime.outputs.conclusion }}
-          BOUNDARY_REPORT: ${{ steps.runtime.outputs.execution_file }}
-        run: node scripts/verify-action-boundary-result.mjs
-      - name: Save fixture execution report
-        if: ${{ always() && steps.runtime.outputs.execution_file != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: boundary-${{ matrix.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.runtime.outputs.execution_file }}
-          if-no-files-found: error
-          retention-days: 7
-      - name: Stop inference fixture
-        if: ${{ always() && steps.fixture.outputs.pid != '' }}
-        env:
-          FIXTURE_PID: ${{ steps.fixture.outputs.pid }}
-        run: kill "$FIXTURE_PID"
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run format:check
+      - run: npm run deploy:check
